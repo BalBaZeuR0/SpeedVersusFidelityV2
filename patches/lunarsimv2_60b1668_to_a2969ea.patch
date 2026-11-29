@@ -1,0 +1,929 @@
+diff --git a/configs/actuators/engine_rcs_pulse.yaml b/configs/actuators/engine_rcs_pulse.yaml
+index 209c937..af1f6b4 100644
+--- a/configs/actuators/engine_rcs_pulse.yaml
++++ b/configs/actuators/engine_rcs_pulse.yaml
+@@ -1,3 +1,7 @@
+ binding: engine_rcs_pulse
+ initial_throttle: hover   # the engine is already running when the terminal phase starts
+ ideal_response: false   # true: no lag, slew limit, tail-off, minimum pulse or valve delay (transfer-study test T8)
++# Review controls of the transfer study (2026-11-29). null: follow ideal_response.
++ideal_engine_response: null   # true: engine without lag, slew limit or tail-off
++ideal_jet_response: null      # true: jets without minimum pulse or valve delay
++engine_cutoff_latched_at_probe_contact: false   # true: engine off for good after the first probe contact (Apollo contact-light stop)
+diff --git a/configs/metrics/touchdown.yaml b/configs/metrics/touchdown.yaml
+index 72951b2..5d9bd64 100644
+--- a/configs/metrics/touchdown.yaml
++++ b/configs/metrics/touchdown.yaml
+@@ -15,3 +15,6 @@ nozzle_failure_clearance_m: 0.0
+ # true: the episode ends at the first contact and the approach values alone judge it (no settling,
+ # no tip-over after contact). One step of the analytic-to-PhysX model ablation.
+ end_at_first_contact: false
++# false (training only): the tilt-rate limit no longer decides success at contact. Control of the
++# transfer study, fourth simulated review of the paper (2026-11-28); every evaluation keeps true.
++judge_tilt_rate_at_contact: true
+diff --git a/configs/plant/analytic_point_mass.yaml b/configs/plant/analytic_point_mass.yaml
+index 6007e1b..26d003a 100644
+--- a/configs/plant/analytic_point_mass.yaml
++++ b/configs/plant/analytic_point_mass.yaml
+@@ -5,6 +5,10 @@ binding: analytic_point_mass
+ # towards the command, in s (option B); T8 uses 1.3 s, measured on the rigid-body lander with the
+ # classical attitude controller (scripts/measure_attitude_time_constant.py, 2 and 5 deg steps).
+ attitude_time_constant_s: 0.0
++# 0: no cap. > 0 (with a lag): the thrust axis turns at most this fast, deg/s, like the rigid body
++# flown by the attitude controller (rate limit 5 deg/s). Rate-limited-lag control, fourth simulated
++# review of the paper (2026-11-28).
++attitude_rate_limit_deg_per_s: 0.0
+ # What the plant reports as the body rate (the policy observes it; the touchdown metric judges it as
+ # the tilt rate). physical (T8): zero at once, the turn rate with a lag. zero: always zero (a lag
+ # without a rate). held_turn_rate: the latest attitude change over held_turn_rate_period_s, held
+diff --git a/configs/training/landing_ppo.yaml b/configs/training/landing_ppo.yaml
+index cc7a23d..a1eb697 100644
+--- a/configs/training/landing_ppo.yaml
++++ b/configs/training/landing_ppo.yaml
+@@ -7,6 +7,7 @@ reward:
+   failure_without_touchdown: -300.0     # flew away, timed out or tipped in the air: worse than any crash
+   touchdown_weight: 10.0                # times sum(min((value / limit)^2, cap)) at the first contact
+   touchdown_term_cap: 4.0
++  touchdown_tilt_rate_weight: 1.0       # share of the tilt rate in the touchdown term (0: training-only control, review round 4)
+   tracking_weight_per_s: 1.0            # per m/s of velocity error, per second of flight
+   tilt_weight_per_s: 1.0                # per rad, per second of flight
+   rate_weight_per_s: 1.0                # per rad/s, per second of flight
+diff --git a/scripts/measure_attitude_time_constant.py b/scripts/measure_attitude_time_constant.py
+index de2a8ef..78f7a99 100644
+--- a/scripts/measure_attitude_time_constant.py
++++ b/scripts/measure_attitude_time_constant.py
+@@ -10,15 +10,21 @@ attitude commands into jet duties (``PolicyActionAdapter`` in ``attitude_command
+ The lander starts upright and hovers at the hover throttle; at t = 0 the commanded thrust
+ direction steps to a tilt of ``--tilts`` degrees towards site +x and stays there. Per step the
+ script prints the time at which the tilt reaches 63.2 % of the step (the time constant of a
+-first-order lag with the same rise), the 10-90 % rise time and the overshoot.
++first-order lag with the same rise), the 10-90 % rise time, the overshoot and the peak body rate.
++Beside the rigid body it prints the peak turn rate that the lagged point mass reports for the same
++step (``1 - exp(-dt / tau)`` of the step in the first substep, over the substep), so the two rates
++can be compared (fourth simulated review of the paper, 2026-11-28). ``--output`` also writes the
++results as JSON.
+ 
+ Run (CPU, no Isaac Sim):
+     python scripts/measure_attitude_time_constant.py --tilts 5 10 15
++    python scripts/measure_attitude_time_constant.py --tilts 2 5 10 15 --output runs/_analysis/attitude_time_constant.json
+ """
+ 
+ from __future__ import annotations
+ 
+ import argparse
++import json
+ import math
+ 
+ import torch
+@@ -71,7 +77,7 @@ def measure_step_response(tilt_degrees: float, duration_s: float) -> dict[str, f
+     step_duration = environment.clock.control_step_duration
+     reader = TruthReader()
+ 
+-    times, tilts = [0.0], [0.0]
++    times, tilts, body_rates = [0.0], [0.0], [0.0]
+     for step in range(1, int(round(duration_s / step_duration)) + 1):
+         observation = observations["policy"]
+         orientation = observation[:, layout.ORIENTATION_QUATERNION]
+@@ -84,6 +90,7 @@ def measure_step_response(tilt_degrees: float, duration_s: float) -> dict[str, f
+         truth = environment.bus.read(MessageKey.TRUTH_STATE, reader)
+         times.append(step * step_duration)
+         tilts.append(math.degrees(float(tilt_angle_from_vertical(truth.orientation_quaternion)[0])))
++        body_rates.append(math.degrees(float(truth.angular_velocity[0].norm())))
+ 
+     return {
+         "tilt_step_deg": tilt_degrees,
+@@ -92,22 +99,45 @@ def measure_step_response(tilt_degrees: float, duration_s: float) -> dict[str, f
+         - first_time_at_or_above(times, tilts, 0.1 * tilt_degrees),
+         "overshoot_percent": 100.0 * (max(tilts) - tilt_degrees) / tilt_degrees,
+         "final_tilt_deg": tilts[-1],
++        "peak_body_rate_deg_per_s": max(body_rates),
+     }
+ 
+ 
++def lagged_point_mass_peak_turn_rate(tilt_degrees: float, time_constant_s: float, physics_step_s: float) -> float:
++    """Return the turn rate, deg/s, that the lagged point mass reports in the first substep of a tilt step.
++
++    The lag turns the fraction ``1 - exp(-dt / tau)`` of the remaining angle each substep, so the
++    first substep after the step carries the largest turn; its rate is that turn over ``dt``.
++    """
++    return tilt_degrees * (1.0 - math.exp(-physics_step_s / time_constant_s)) / physics_step_s
++
++
+ def main() -> None:
+     """Parse the tilt steps, measure each and print one line per step."""
+     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+     parser.add_argument("--tilts", type=float, nargs="+", default=[5.0, 10.0, 15.0], help="tilt steps in degrees")
+     parser.add_argument("--duration", type=float, default=6.0, help="flight time per step, s")
++    parser.add_argument("--time-constant", type=float, default=1.3, help="lag of the point mass for the rate comparison, s")
++    parser.add_argument("--physics-step", type=float, default=0.005, help="physics substep of the point mass, s")
++    parser.add_argument("--output", type=str, default=None, help="also write the results to this JSON file")
+     arguments = parser.parse_args()
++    results = []
+     for tilt_degrees in arguments.tilts:
+         result = measure_step_response(tilt_degrees, arguments.duration)
++        result["lagged_point_mass_peak_turn_rate_deg_per_s"] = lagged_point_mass_peak_turn_rate(
++            tilt_degrees, arguments.time_constant, arguments.physics_step
++        )
++        results.append(result)
+         print(
+             f"tilt step {result['tilt_step_deg']:5.1f} deg: 63.2 % after {result['time_to_63_percent_s']:.3f} s, "
+             f"10-90 % rise {result['rise_time_10_to_90_percent_s']:.3f} s, overshoot {result['overshoot_percent']:.1f} %, "
+-            f"tilt after {arguments.duration:.0f} s {result['final_tilt_deg']:.2f} deg"
++            f"tilt after {arguments.duration:.0f} s {result['final_tilt_deg']:.2f} deg, "
++            f"peak body rate {result['peak_body_rate_deg_per_s']:.2f} deg/s "
++            f"(lagged point mass, tau {arguments.time_constant} s: {result['lagged_point_mass_peak_turn_rate_deg_per_s']:.2f} deg/s)"
+         )
++    if arguments.output:
++        with open(arguments.output, "w", encoding="utf-8") as file:
++            json.dump({"time_constant_s": arguments.time_constant, "steps": results}, file, indent=2)
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/scripts/measure_turn_rates_in_closed_loop.py b/scripts/measure_turn_rates_in_closed_loop.py
+new file mode 100644
+index 0000000..a030ea0
+--- /dev/null
++++ b/scripts/measure_turn_rates_in_closed_loop.py
+@@ -0,0 +1,170 @@
++# SPDX-License-Identifier: BSD-3-Clause
++"""Measure the turn rates that trained policies produce in the analytic plants (transfer study).
++
++Asked for by the fourth simulated review of the paper (2026-11-28): the lagged point mass of
++ablation step (5) reports the turn of its first-order lag as the body rate. That rate has no cap,
++so for large commanded turns it can exceed the rate that the rigid body reaches under the attitude
++controller (rate limit 5 deg/s). This script flies trained policies, deterministically (mean
++action), for one episode per environment, in an analytic plant, and records the body rate of
++every control step (50 Hz) until the first contact, together with the tilt rate judged at the
++first contact. It steps the environment as ``LanderVectorEnvironment.step`` does (one decision
++held for ``policy_period_steps`` control steps) so that no control step is skipped.
++
++Typical use: the step (5) policies in their own training model (the lagged point mass) and in the
++analytic rigid body (the full model, standard actuators), so the two rate distributions come from
++the same policies and the same start states:
++
++    python scripts/measure_turn_rates_in_closed_loop.py --label lag_in_training_model \\
++        --policies runs/t8_b5_point_mass_lag_seed{0,1,2,3,4}/policy.pt \\
++        --overrides plant=analytic_point_mass metrics.end_at_first_contact=true plant.attitude_time_constant_s=1.3 \\
++        --output runs/_analysis/turn_rates_lag_in_training_model.json
++    python scripts/measure_turn_rates_in_closed_loop.py --label lag_policies_in_rigid_body \\
++        --policies runs/t8_b5_point_mass_lag_seed{0,1,2,3,4}/policy.pt \\
++        --overrides plant=analytic_rigid_body metrics.end_at_first_contact=true \\
++        --output runs/_analysis/turn_rates_lag_policies_in_rigid_body.json
++
++The start states are drawn with ``seed`` (default 1000, the seed of the held-out evaluations).
++Runs on the GPU when there is one; no Isaac Sim is started.
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++import math
++from pathlib import Path
++
++import torch
++
++from lunarsim.agents.rsl_rl.lander_vector_environment import LanderVectorEnvironment
++from lunarsim.core.message_types import MessageKey
++from lunarsim.env.analytic_lander_environment import AnalyticLanderEnvironment
++from lunarsim.env.scenario_loader import load_scenario
++
++PERCENTILES = (50.0, 90.0, 95.0, 99.0, 100.0)
++
++
++class TruthReader:
++    """Reader that may look at TruthState and the episode events on the bus (measurement only)."""
++
++    requires = frozenset({MessageKey.TRUTH_STATE, MessageKey.EPISODE_EVENTS})
++    provides = frozenset()
++    reads_truth = True
++
++
++def percentile_summary(values: torch.Tensor) -> dict[str, float]:
++    """Return the given percentiles and the mean of a 1-D tensor of rates in deg/s."""
++    if values.numel() == 0:
++        return {"count": 0}
++    summary = {f"p{int(level)}": float(torch.quantile(values, level / 100.0)) for level in PERCENTILES[:-1]}
++    summary["maximum"] = float(values.max())
++    summary["mean"] = float(values.mean())
++    summary["count"] = int(values.numel())
++    summary["share_above_5_deg_per_s"] = float((values > 5.0).float().mean())
++    return summary
++
++
++def fly_one_policy(policy_path: Path, overrides: list[str], number_of_environments: int, seed: int, device: str) -> dict:
++    """Fly one exported policy for one episode per environment and return its rate samples, deg/s.
++
++    Returns the in-flight body rate of every control step before the first contact (all
++    environments pooled), the largest in-flight rate of each episode and the tilt rate judged at
++    the first contact.
++    """
++    scenario = load_scenario(
++        "s1_terminal_truth",
++        [*overrides, "agent=ppo_mlp", "training=landing_ppo", f"num_envs={number_of_environments}", f"seed={seed}"],
++    )
++    environment = AnalyticLanderEnvironment(scenario, device=device)
++    agent_parameters = environment.scenario.slots["agent"].parameters
++    vector_environment = LanderVectorEnvironment(environment, agent_parameters)
++    policy = torch.jit.load(str(policy_path), map_location=device)
++    policy.eval()
++    reader = TruthReader()
++
++    count = number_of_environments
++    in_first_episode = torch.ones(count, dtype=torch.bool, device=device)
++    episode_peak = torch.zeros(count, device=device)
++    contact_rate = torch.full((count,), float("nan"), device=device)
++    in_flight_samples = []
++    observations = vector_environment.get_observations()
++    degrees = 180.0 / math.pi
++    maximum_decisions = vector_environment.max_episode_length + 1
++    control_step_duration = vector_environment.control_step_duration
++    with torch.no_grad():
++        for _ in range(maximum_decisions):
++            actions = policy(observations["policy"])
++            ended_in_period = torch.zeros(count, dtype=torch.bool, device=device)
++            # The decision is held for policy_period_steps control steps, as in
++            # LanderVectorEnvironment.step; every control step is sampled here.
++            for _ in range(vector_environment.policy_period_steps):
++                environment_actions = vector_environment.adapter.environment_actions(
++                    actions, vector_environment._raw_policy_observation, control_step_duration
++                )
++                if getattr(environment, "accepts_commanded_thrust_direction", False):
++                    environment.set_commanded_thrust_direction(vector_environment.adapter.last_thrust_direction)
++                raw_observations, _, terminated, truncated, _ = environment.step(environment_actions)
++                vector_environment._raw_policy_observation = raw_observations["policy"]
++                ended = terminated | truncated
++                truth = environment.bus.read(MessageKey.TRUTH_STATE, reader)
++                events = environment.bus.read(MessageKey.EPISODE_EVENTS, reader)
++                rate = truth.angular_velocity.norm(dim=1) * degrees
++                first_contact = events.first_contact if events.first_contact is not None else torch.zeros_like(ended)
++                active = in_first_episode & ~ended_in_period
++                flying = active & ~first_contact & ~ended
++                in_flight_samples.append(rate[flying])
++                episode_peak = torch.where(flying, torch.maximum(episode_peak, rate), episode_peak)
++                if events.touchdown_values is not None:
++                    judged = active & first_contact
++                    contact_rate = torch.where(judged, events.touchdown_values["tilt_rate"] * degrees, contact_rate)
++                ended_in_period |= ended
++            vector_environment.last_actions = actions.detach().clone()
++            observations = vector_environment._to_tensor_dictionary(raw_observations, restarted=ended_in_period)
++            in_first_episode &= ~ended_in_period
++            if not bool(in_first_episode.any()):
++                break
++    environment.close()
++    return {
++        "in_flight": torch.cat(in_flight_samples).cpu(),
++        "episode_peak": episode_peak.cpu(),
++        "at_first_contact": contact_rate[~torch.isnan(contact_rate)].cpu(),
++    }
++
++
++def main() -> None:
++    """Fly every given policy, pool the rate samples and write their percentiles as JSON."""
++    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
++    parser.add_argument("--label", required=True, help="name of this measurement in the output")
++    parser.add_argument("--policies", nargs="+", required=True, help="exported policy files (policy.pt)")
++    parser.add_argument("--overrides", nargs="*", default=[], help="scenario overrides of the analytic plant")
++    parser.add_argument("--num-envs", type=int, default=4096)
++    parser.add_argument("--seed", type=int, default=1000)
++    parser.add_argument("--output", required=True, help="JSON file for the summary")
++    arguments = parser.parse_args()
++    device = "cuda" if torch.cuda.is_available() else "cpu"
++
++    pooled = {"in_flight": [], "episode_peak": [], "at_first_contact": []}
++    per_policy = {}
++    for policy in arguments.policies:
++        samples = fly_one_policy(Path(policy), arguments.overrides, arguments.num_envs, arguments.seed, device)
++        per_policy[policy] = {name: percentile_summary(values) for name, values in samples.items()}
++        for name, values in samples.items():
++            pooled[name].append(values)
++        print(f"[turn rates] {arguments.label} {policy}: in-flight p99 {per_policy[policy]['in_flight'].get('p99', math.nan):.2f} deg/s")
++
++    summary = {
++        "label": arguments.label,
++        "overrides": arguments.overrides,
++        "seed": arguments.seed,
++        "number_of_environments": arguments.num_envs,
++        "pooled": {name: percentile_summary(torch.cat(values)) for name, values in pooled.items()},
++        "per_policy": per_policy,
++    }
++    Path(arguments.output).parent.mkdir(parents=True, exist_ok=True)
++    with open(arguments.output, "w", encoding="utf-8") as file:
++        json.dump(summary, file, indent=2)
++    print(json.dumps(summary["pooled"], indent=2))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/scripts/noron/transfer_study_revision_round4.sh b/scripts/noron/transfer_study_revision_round4.sh
+new file mode 100644
+index 0000000..aad9962
+--- /dev/null
++++ b/scripts/noron/transfer_study_revision_round4.sh
+@@ -0,0 +1,89 @@
++#!/bin/bash
++# Analytic-to-PhysX transfer study, experiments for the fourth revision of the paper (simulated
++# Acta Astronautica review with a new panel, 2026-11-28; decision package, revision plan and the
++# reading rules written before these runs in
++# paper/acta_astronautica V2/paper/ars_review_round4/revizyon_hedefleri.md).
++#
++#   Turn rates (roadmap R6): the body rate of every control step until first contact, for
++#   the step (5) policies in their own lagged point mass and in the analytic rigid body, and for the
++#   full-model policies of Q1 in the analytic rigid body (scripts/measure_turn_rates_in_closed_loop.py).
++#   Single-channel controls (roadmap R3, R4): step (5) reports its turn rate to the policy input,
++#   the reward's rate penalty, the tilt-rate check at contact (with its share of the touchdown
++#   term) and the critic. 5h (round 2) removed the policy input; each control removes one more:
++#     t11_b5_no_rate_penalty          b5 + training.reward.rate_weight_per_s=0
++#     t11_b5h_critic_without_rate     5h + training.critic_observation=none (critic gets the masked policy input)
++#     t11_b5_no_tilt_rate_check       b5 + metrics.judge_tilt_rate_at_contact=false
++#                                        + training.reward.touchdown_tilt_rate_weight=0 (training only)
++#   Rate-limited lag (roadmap R5, R6): the lag of step (5) with its turn capped at the attitude
++#   controller's 5 deg/s, with the rate and with a zero rate (flown with a zero rate input):
++#     t11_b5_rate_limited             b5 + plant.attitude_rate_limit_deg_per_s=5
++#     t11_b5_rate_limited_zero_rate   as above + plant.body_rate_report=zero
++# Same training (600 iterations, 4,096 envs) and PhysX evaluation (4,096 held-out starts of seed
++# 1000, standard success rule) as T8-T10, seeds 0-4. Training-only options are never used in an
++# evaluation; a policy trained with an input option is flown with the same option.
++#
++# Runs on noron, only on DISK02. From the repository root:
++#   setsid nohup bash scripts/noron/transfer_study_revision_round4.sh > runs/_jobs/transfer_study_revision_round4.log 2>&1 < /dev/null &
++set -u
++REPOSITORY=/media/noron/DISK02/Speed_Versus_Fidelity/lunarsimv2
++cd "$REPOSITORY" || exit 1
++source /media/noron/DISK02/isaac-lab-native/env_isaaclab/bin/activate
++export PYTHONPATH=$REPOSITORY/src OMNI_KIT_ACCEPT_EULA=YES PYTHONUNBUFFERED=1
++clean_shm() { for f in /dev/shm/sem.carb-RStringInternals-* /dev/shm/carb-RStringInternals-*; do [ -e "$f" ] || continue; pid=${f##*-}; kill -0 "$pid" 2>/dev/null || rm -f "$f"; done; }
++
++LAGGED_POINT_MASS="plant=analytic_point_mass metrics.end_at_first_contact=true plant.attitude_time_constant_s=1.3"
++declare -A TRAINING_OVERRIDES=(
++  [b5_no_rate_penalty]="$LAGGED_POINT_MASS training.reward.rate_weight_per_s=0"
++  [b5h_critic_without_rate]="$LAGGED_POINT_MASS agent.zero_body_rate_in_policy_input=true training.critic_observation=none"
++  [b5_no_tilt_rate_check]="$LAGGED_POINT_MASS metrics.judge_tilt_rate_at_contact=false training.reward.touchdown_tilt_rate_weight=0"
++  [b5_rate_limited]="$LAGGED_POINT_MASS plant.attitude_rate_limit_deg_per_s=5"
++  [b5_rate_limited_zero_rate]="$LAGGED_POINT_MASS plant.attitude_rate_limit_deg_per_s=5 plant.body_rate_report=zero"
++)
++declare -A EVALUATION_OVERRIDES=(
++  [b5_no_rate_penalty]=""
++  [b5h_critic_without_rate]="agent.zero_body_rate_in_policy_input=true"
++  [b5_no_tilt_rate_check]=""
++  [b5_rate_limited]=""
++  [b5_rate_limited_zero_rate]="agent.zero_body_rate_in_policy_input=true"
++)
++CONTROLS="b5_no_rate_penalty b5h_critic_without_rate b5_no_tilt_rate_check b5_rate_limited b5_rate_limited_zero_rate"
++TRAIN="python scripts/train_ppo.py scenario=s1_terminal_truth num_envs=4096 agent.ppo.save_interval=25"
++EVAL="python scripts/evaluate_agent.py scenario=s1_terminal_truth agent=ppo_mlp num_envs=4096 seed=1000 episodes_per_env=1 logged_envs=256"
++success_of() { grep '\[lunarsim\] episodes' "$1" | sed 's/.*success rate: \([0-9.]*\).*/\1/'; }
++
++echo "[revision4] commit $(git rev-parse --short HEAD), start $(date -Is)"
++
++# ---- turn rates (analytic only, minutes) ----
++LAG_POLICIES=$(for s in 0 1 2 3 4; do printf 'runs/t8_b5_point_mass_lag_seed%s/policy.pt ' $s; done)
++FULL_POLICIES=$(for s in 0 1 2 3 4; do printf 'runs/transfer_ppo_analytic_seed%s/policy.pt ' $s; done)
++if [ ! -f runs/_analysis/turn_rates_lag_in_training_model.json ]; then
++  python scripts/measure_turn_rates_in_closed_loop.py --label lag_in_training_model --policies $LAG_POLICIES \
++    --overrides $LAGGED_POINT_MASS --output runs/_analysis/turn_rates_lag_in_training_model.json > runs/_jobs/t11_turn_rates_lag_in_training_model.log 2>&1
++fi
++if [ ! -f runs/_analysis/turn_rates_lag_policies_in_rigid_body.json ]; then
++  python scripts/measure_turn_rates_in_closed_loop.py --label lag_policies_in_rigid_body --policies $LAG_POLICIES \
++    --overrides plant=analytic_rigid_body metrics.end_at_first_contact=true --output runs/_analysis/turn_rates_lag_policies_in_rigid_body.json > runs/_jobs/t11_turn_rates_lag_policies_in_rigid_body.log 2>&1
++fi
++if [ ! -f runs/_analysis/turn_rates_full_model_policies_in_rigid_body.json ]; then
++  python scripts/measure_turn_rates_in_closed_loop.py --label full_model_policies_in_rigid_body --policies $FULL_POLICIES \
++    --overrides plant=analytic_rigid_body metrics.end_at_first_contact=true --output runs/_analysis/turn_rates_full_model_policies_in_rigid_body.json > runs/_jobs/t11_turn_rates_full_model_policies_in_rigid_body.log 2>&1
++fi
++echo "[revision4] turn rates done $(date -Is)"
++
++# ---- single-channel controls and rate-limited lag: trainings, then PhysX evaluation ----
++for control in $CONTROLS; do
++  for seed in 0 1 2 3 4; do
++    name=t11_${control}_seed$seed
++    if [ ! -f "runs/$name/policy.pt" ]; then
++      $TRAIN seed=$seed ${TRAINING_OVERRIDES[$control]} run_name="$name" > "runs/_jobs/train_$name.log" 2>&1
++      grep "\[lunarsim\] trained" "runs/_jobs/train_$name.log" || { echo "[revision4] WARNING: $name did not finish (runs/_jobs/train_$name.log)"; continue; }
++    fi
++    run=t11_eval_${control}_policy_in_physx_seed$seed
++    if [ ! -f "runs/$run/episodes.parquet" ]; then
++      clean_shm
++      $EVAL agent.policy_path="runs/$name/policy.pt" ${EVALUATION_OVERRIDES[$control]} run_name="$run" > "runs/_jobs/$run.log" 2>&1
++    fi
++    echo "[revision4] $name in PhysX: $(success_of runs/_jobs/$run.log)  (training success $(grep -o 'success_rate: [0-9.]*' "runs/_jobs/train_$name.log" | tail -1 | cut -d' ' -f2))"
++  done
++done
++echo "[revision4] done $(date -Is)"
+diff --git a/scripts/noron/transfer_study_revision_round7.sh b/scripts/noron/transfer_study_revision_round7.sh
+new file mode 100644
+index 0000000..10b0bde
+--- /dev/null
++++ b/scripts/noron/transfer_study_revision_round7.sh
+@@ -0,0 +1,59 @@
++#!/bin/bash
++# Analytic-to-PhysX transfer study, runs T12 asked for before submission (user decision
++# 2026-11-29, "Proceed"). Reading rules written before the runs:
++# paper/acta_astronautica V2/paper/ars_review_round6/reading_rules_t12.md
++#
++#   Actuator split of step (2):
++#     t12_b2e_ideal_engine   step (1) + actuators.ideal_engine_response=true (engine ideal, jets standard)
++#     t12_b2j_ideal_jets     step (1) + actuators.ideal_jet_response=true    (jets ideal, engine standard)
++#   Latched engine cut-off at probe contact (Apollo contact-light stop), in training and evaluation:
++#     t12_full_latched       full model + actuators.engine_cutoff_latched_at_probe_contact=true
++#     t12_b1_latched         step (1)   + the same latch
++# Same training (600 iterations, 4,096 envs) and PhysX evaluation (4,096 held-out starts of seed 1000,
++# standard success rule) as T8-T11, seeds 0-4.
++#
++# Runs on noron, only on DISK02. From the repository root:
++#   setsid nohup bash scripts/noron/transfer_study_revision_round7.sh > runs/_jobs/transfer_study_revision_round7.log 2>&1 < /dev/null &
++set -u
++REPOSITORY=/media/noron/DISK02/Speed_Versus_Fidelity/lunarsimv2
++cd "$REPOSITORY" || exit 1
++source /media/noron/DISK02/isaac-lab-native/env_isaaclab/bin/activate
++export PYTHONPATH=$REPOSITORY/src OMNI_KIT_ACCEPT_EULA=YES PYTHONUNBUFFERED=1
++clean_shm() { for f in /dev/shm/sem.carb-RStringInternals-* /dev/shm/carb-RStringInternals-*; do [ -e "$f" ] || continue; pid=${f##*-}; kill -0 "$pid" 2>/dev/null || rm -f "$f"; done; }
++
++RIGID_BODY_ENDING_AT_CONTACT="plant=analytic_rigid_body metrics.end_at_first_contact=true"
++LATCH="actuators.engine_cutoff_latched_at_probe_contact=true"
++declare -A TRAINING_OVERRIDES=(
++  [b2e_ideal_engine]="$RIGID_BODY_ENDING_AT_CONTACT actuators.ideal_engine_response=true"
++  [b2j_ideal_jets]="$RIGID_BODY_ENDING_AT_CONTACT actuators.ideal_jet_response=true"
++  [full_latched]="plant=analytic_rigid_body $LATCH"
++  [b1_latched]="$RIGID_BODY_ENDING_AT_CONTACT $LATCH"
++)
++declare -A EVALUATION_OVERRIDES=(
++  [b2e_ideal_engine]=""
++  [b2j_ideal_jets]=""
++  [full_latched]="$LATCH"
++  [b1_latched]="$LATCH"
++)
++MODELS="b2e_ideal_engine b2j_ideal_jets full_latched b1_latched"
++TRAIN="python scripts/train_ppo.py scenario=s1_terminal_truth num_envs=4096 agent.ppo.save_interval=25"
++EVAL="python scripts/evaluate_agent.py scenario=s1_terminal_truth agent=ppo_mlp num_envs=4096 seed=1000 episodes_per_env=1 logged_envs=256"
++success_of() { grep '\[lunarsim\] episodes' "$1" | sed 's/.*success rate: \([0-9.]*\).*/\1/'; }
++
++echo "[revision7] commit $(git rev-parse --short HEAD), start $(date -Is)"
++for model in $MODELS; do
++  for seed in 0 1 2 3 4; do
++    name=t12_${model}_seed$seed
++    if [ ! -f "runs/$name/policy.pt" ]; then
++      $TRAIN seed=$seed ${TRAINING_OVERRIDES[$model]} run_name="$name" > "runs/_jobs/train_$name.log" 2>&1
++      grep "\[lunarsim\] trained" "runs/_jobs/train_$name.log" || { echo "[revision7] WARNING: $name did not finish (runs/_jobs/train_$name.log)"; continue; }
++    fi
++    run=t12_eval_${model}_policy_in_physx_seed$seed
++    if [ ! -f "runs/$run/episodes.parquet" ]; then
++      clean_shm
++      $EVAL agent.policy_path="runs/$name/policy.pt" ${EVALUATION_OVERRIDES[$model]} run_name="$run" > "runs/_jobs/$run.log" 2>&1
++    fi
++    echo "[revision7] $name in PhysX: $(success_of runs/_jobs/$run.log)  (training success $(grep -o 'success_rate: [0-9.]*' "runs/_jobs/train_$name.log" | tail -1 | cut -d' ' -f2))"
++  done
++done
++echo "[revision7] done $(date -Is)"
+diff --git a/scripts/noron/transfer_study_revision_round8.sh b/scripts/noron/transfer_study_revision_round8.sh
+new file mode 100644
+index 0000000..53c6f8d
+--- /dev/null
++++ b/scripts/noron/transfer_study_revision_round8.sh
+@@ -0,0 +1,58 @@
++#!/bin/bash
++# Analytic-to-PhysX transfer study, runs T13 (external mock review of 2026-11-29). Reading rules
++# written before the runs: paper/acta_astronautica V2/paper/ars_review_round6/reading_rules_t13.md
++#
++#   Factorial split of C3 on the lagged point mass of step (5), training only:
++#     t13_b5_no_tilt_rate_reward_share   tilt-rate check kept, its share of the touchdown term set to 0
++#     t13_b5_no_tilt_rate_success_check  tilt-rate check dropped from success, its touchdown share kept
++#   Second evaluation set: the 20 final Q1 policies flown in PhysX on 4,096 starts of seed 2000.
++# Waits for the T12 queue (transfer_study_revision_round7.sh) to finish, so the GPU runs one job.
++#
++# Runs on noron, only on DISK02. From the repository root:
++#   setsid nohup bash scripts/noron/transfer_study_revision_round8.sh > runs/_jobs/transfer_study_revision_round8.log 2>&1 < /dev/null &
++set -u
++REPOSITORY=/media/noron/DISK02/Speed_Versus_Fidelity/lunarsimv2
++cd "$REPOSITORY" || exit 1
++source /media/noron/DISK02/isaac-lab-native/env_isaaclab/bin/activate
++export PYTHONPATH=$REPOSITORY/src OMNI_KIT_ACCEPT_EULA=YES PYTHONUNBUFFERED=1
++clean_shm() { for f in /dev/shm/sem.carb-RStringInternals-* /dev/shm/carb-RStringInternals-*; do [ -e "$f" ] || continue; pid=${f##*-}; kill -0 "$pid" 2>/dev/null || rm -f "$f"; done; }
++
++until grep -q "\[revision7\] done" runs/_jobs/transfer_study_revision_round7.log 2>/dev/null; do sleep 60; done
++
++LAGGED_POINT_MASS="plant=analytic_point_mass metrics.end_at_first_contact=true plant.attitude_time_constant_s=1.3"
++declare -A TRAINING_OVERRIDES=(
++  [b5_no_tilt_rate_reward_share]="$LAGGED_POINT_MASS training.reward.touchdown_tilt_rate_weight=0"
++  [b5_no_tilt_rate_success_check]="$LAGGED_POINT_MASS metrics.judge_tilt_rate_at_contact=false"
++)
++MODELS="b5_no_tilt_rate_reward_share b5_no_tilt_rate_success_check"
++TRAIN="python scripts/train_ppo.py scenario=s1_terminal_truth num_envs=4096 agent.ppo.save_interval=25"
++EVAL="python scripts/evaluate_agent.py scenario=s1_terminal_truth agent=ppo_mlp num_envs=4096 episodes_per_env=1 logged_envs=256"
++success_of() { grep '\[lunarsim\] episodes' "$1" | sed 's/.*success rate: \([0-9.]*\).*/\1/'; }
++
++echo "[revision8] commit $(git rev-parse --short HEAD), start $(date -Is)"
++for model in $MODELS; do
++  for seed in 0 1 2 3 4; do
++    name=t13_${model}_seed$seed
++    if [ ! -f "runs/$name/policy.pt" ]; then
++      $TRAIN seed=$seed ${TRAINING_OVERRIDES[$model]} run_name="$name" > "runs/_jobs/train_$name.log" 2>&1
++      grep "\[lunarsim\] trained" "runs/_jobs/train_$name.log" || { echo "[revision8] WARNING: $name did not finish"; continue; }
++    fi
++    run=t13_eval_${model}_policy_in_physx_seed$seed
++    if [ ! -f "runs/$run/episodes.parquet" ]; then
++      clean_shm
++      $EVAL seed=1000 agent.policy_path="runs/$name/policy.pt" run_name="$run" > "runs/_jobs/$run.log" 2>&1
++    fi
++    echo "[revision8] $name in PhysX: $(success_of runs/_jobs/$run.log)  (training success $(grep -o 'success_rate: [0-9.]*' "runs/_jobs/train_$name.log" | tail -1 | cut -d' ' -f2))"
++  done
++done
++for route in analytic physx; do
++  for seed in 0 1 2 3 4 5 6 7 8 9; do
++    run=t13_eval_q1_${route}_policy_in_physx_seed${seed}_starts2000
++    if [ ! -f "runs/$run/episodes.parquet" ]; then
++      clean_shm
++      $EVAL seed=2000 agent.policy_path="runs/transfer_ppo_${route}_seed${seed}/policy.pt" run_name="$run" > "runs/_jobs/$run.log" 2>&1
++    fi
++    echo "[revision8] Q1 $route seed $seed on starts of seed 2000: $(success_of runs/_jobs/$run.log)"
++  done
++done
++echo "[revision8] done $(date -Is)"
+diff --git a/src/lunarsim/env/reward_terms.py b/src/lunarsim/env/reward_terms.py
+index cce9291..b27bace 100644
+--- a/src/lunarsim/env/reward_terms.py
++++ b/src/lunarsim/env/reward_terms.py
+@@ -13,7 +13,9 @@ every control step:
+    ``touchdown_weight * sum(min((value / limit)^2, touchdown_term_cap))`` over vertical speed,
+    horizontal speed, tilt and tilt rate, with the landing-gear limits of the lander preset. A
+    touchdown exactly at all four limits costs ``4 * touchdown_weight``; it rewards a softer
+-   touchdown also inside the limits. The cap keeps a crash from swamping the other terms.
++   touchdown also inside the limits. The cap keeps a crash from swamping the other terms. The
++   tilt-rate share is multiplied by ``touchdown_tilt_rate_weight`` (default 1; 0 drops the rate
++   from this term, a training-only control of the transfer study, 2026-11-28).
+ 3. **Velocity tracking** before the first contact, per second of flight: minus
+    ``tracking_weight_per_s * |v - v_wanted|``. ``v_wanted`` points to the target: horizontal
+    ``-position / horizontal_time_constant_s`` (at most ``maximum_wanted_horizontal_speed_mps``),
+@@ -48,6 +50,7 @@ DEFAULT_REWARD_WEIGHTS = {
+     "failure_without_touchdown": -300.0,
+     "touchdown_weight": 10.0,
+     "touchdown_term_cap": 4.0,
++    "touchdown_tilt_rate_weight": 1.0,
+     "tracking_weight_per_s": 1.0,
+     "tilt_weight_per_s": 1.0,
+     "rate_weight_per_s": 1.0,
+@@ -124,8 +127,12 @@ class LandingRewardTerms:
+ 
+         touchdown = zeros
+         if events.touchdown_values is not None and bool(first_contact.any()):
++            # touchdown_tilt_rate_weight 0 drops the tilt rate from this term (training-only
++            # control of the transfer study, fourth simulated review, 2026-11-28; default 1).
++            share_weights = {name: 1.0 for name in self.limits}
++            share_weights["tilt_rate"] = w["touchdown_tilt_rate_weight"]
+             squared_excess = sum(
+-                ((events.touchdown_values[name].abs() / limit) ** 2).clamp(max=w["touchdown_term_cap"])
++                share_weights[name] * ((events.touchdown_values[name].abs() / limit) ** 2).clamp(max=w["touchdown_term_cap"])
+                 for name, limit in self.limits.items()
+             )
+             touchdown = torch.where(first_contact, -w["touchdown_weight"] * squared_excess, zeros)
+diff --git a/src/lunarsim/slots/actuators/engine_rcs_pulse.py b/src/lunarsim/slots/actuators/engine_rcs_pulse.py
+index 6c7584a..5640da7 100644
+--- a/src/lunarsim/slots/actuators/engine_rcs_pulse.py
++++ b/src/lunarsim/slots/actuators/engine_rcs_pulse.py
+@@ -10,7 +10,7 @@ from torch import Tensor
+ 
+ from lunarsim.assets.lander_preset import LanderPreset
+ from lunarsim.core.binding import BindingBase, SlotName
+-from lunarsim.core.message_types import Command, MessageKey, Wrench
++from lunarsim.core.message_types import Command, MessageKey, NavigationStateLayout, Wrench
+ from lunarsim.core.physical_constants import MOON_SURFACE_GRAVITY
+ from lunarsim.core.registry import register_binding
+ from lunarsim.slots.actuators.propulsion_models import DescentEngineModel, ReactionControlPulseModel
+@@ -31,6 +31,13 @@ class EngineAndPulsedJetsActuators(BindingBase):
+     false) - true removes the response limits for the model ablation of the transfer study
+     (test T8): no thrust lag, no throttle slew limit, no shutdown tail-off, no jet minimum pulse
+     and no valve delay. The throttle range, rated thrust and propellant use stay.
++    ``ideal_engine_response`` and ``ideal_jet_response`` (default: the value of
++    ``ideal_response``) remove the limits of the engine only or of the jets only (control of the
++    actuator split asked for by the review of the paper, 2026-11-29).
++    ``engine_cutoff_latched_at_probe_contact`` (default false): once a surface probe touches the
++    ground, the engine is shut down and stays off for the rest of the episode, whatever the
++    throttle command, like the Apollo crew's engine stop at the contact light. The option reads
++    the contact light from the Observation (the flag the classical agents use for their cut-off).
+     """
+ 
+     requires = frozenset({MessageKey.COMMAND, MessageKey.START_STATE})
+@@ -43,7 +50,13 @@ class EngineAndPulsedJetsActuators(BindingBase):
+         self.preset = preset
+         count = self.number_of_environments
+         self.ideal_response = bool(self.parameters.get("ideal_response", False))
+-        ideal = self.ideal_response
++        self.ideal_engine_response = self.flag_or_ideal_response("ideal_engine_response")
++        self.ideal_jet_response = self.flag_or_ideal_response("ideal_jet_response")
++        self.engine_cutoff_latched_at_probe_contact = bool(self.parameters.get("engine_cutoff_latched_at_probe_contact", False))
++        if self.engine_cutoff_latched_at_probe_contact:
++            # The contact light is read from the Observation, written earlier in every step.
++            self.requires = self.requires | {MessageKey.OBSERVATION}
++        ideal = self.ideal_engine_response
+         self.engine = DescentEngineModel(
+             count,
+             rated_thrust=preset.engine_rated_thrust,
+@@ -59,8 +72,8 @@ class EngineAndPulsedJetsActuators(BindingBase):
+         self.jets = ReactionControlPulseModel(
+             count,
+             preset.number_of_jets,
+-            minimum_pulse_duration=0.0 if ideal else preset.jet_minimum_pulse_duration,
+-            valve_delay=0.0 if ideal else preset.jet_valve_delay,
++            minimum_pulse_duration=0.0 if self.ideal_jet_response else preset.jet_minimum_pulse_duration,
++            valve_delay=0.0 if self.ideal_jet_response else preset.jet_valve_delay,
+             physics_step_duration=context.clock.physics_step_duration,
+             device=self.device,
+         )
+@@ -68,6 +81,7 @@ class EngineAndPulsedJetsActuators(BindingBase):
+         self.jet_torque_matrix = torch.tensor(preset.jet_torque_matrix(), device=self.device).T  # (n_jets, 3)
+         self.jet_mass_flow_per_open_jet = preset.jet_thrust / preset.jet_exhaust_velocity
+         self.throttle_command = torch.zeros(count, device=self.device)
++        self.engine_cut_off = torch.zeros(count, dtype=torch.bool, device=self.device)
+         initial_throttle = self.parameters.get("initial_throttle", "hover")
+         if initial_throttle == "hover":
+             initial_throttle = preset.mass_at_start * MOON_SURFACE_GRAVITY / preset.engine_rated_thrust
+@@ -88,13 +102,29 @@ class EngineAndPulsedJetsActuators(BindingBase):
+         self.engine.reset(env_ids, self.initial_throttle, load)
+         self.jets.reset(env_ids)
+         self.throttle_command[env_ids] = self.initial_throttle
++        self.engine_cut_off[env_ids] = False
+ 
+     def begin_control_step(self, bus, dt: float) -> None:
+         """Take the new Command: latch the throttle and schedule the jet pulses of this control step."""
+         command: Command = bus.read(MessageKey.COMMAND, self)
+         self.throttle_command = command.throttle
++        if self.engine_cutoff_latched_at_probe_contact:
++            self.throttle_command = self.latched_throttle(bus, command.throttle)
+         self.jets.begin_control_step(command.reaction_control_jets, dt)
+ 
++    def flag_or_ideal_response(self, name: str) -> bool:
++        """Return the boolean parameter ``name``; when it is missing or null, the value of ``ideal_response``."""
++        value = self.parameters.get(name)
++        return self.ideal_response if value is None else bool(value)
++
++    def latched_throttle(self, bus, throttle: Tensor) -> Tensor:
++        """Latch the engine cut-off at the first probe contact and return the throttle with latched engines at 0."""
++        if bus.has(MessageKey.OBSERVATION):
++            observation = bus.read(MessageKey.OBSERVATION, self)
++            probe_contact = observation.policy[:, NavigationStateLayout.SURFACE_PROBE_CONTACT].squeeze(1)
++            self.engine_cut_off = self.engine_cut_off | (probe_contact > 0.5)
++        return torch.where(self.engine_cut_off, torch.zeros_like(throttle), throttle)
++
+     def step(self, bus, dt: float) -> None:
+         """Advance engine and jets by one PhysX substep and write the actuator wrench."""
+         thrust, engine_mass_flow = self.engine.step(self.throttle_command, dt)
+diff --git a/src/lunarsim/slots/metrics/touchdown.py b/src/lunarsim/slots/metrics/touchdown.py
+index 8626c27..1067038 100644
+--- a/src/lunarsim/slots/metrics/touchdown.py
++++ b/src/lunarsim/slots/metrics/touchdown.py
+@@ -62,7 +62,8 @@ class TouchdownMetrics(BindingBase):
+     Parameters (all optional): ``contact_force_threshold_n``, ``settle_speed_mps``,
+     ``settle_rate_deg_per_s``, ``settle_hold_s``, ``settle_timeout_s``, ``tip_over_tilt_deg``,
+     ``maximum_horizontal_distance_m``, ``maximum_altitude_m``, ``tip_over_needs_contact``, ``nozzle_clearance_counts_as_failure``,
+-    ``nozzle_failure_clearance_m``, ``end_at_first_contact``.
++    ``nozzle_failure_clearance_m``, ``end_at_first_contact``, ``judge_tilt_rate_at_contact``
++    (default true; false drops the tilt-rate limit from the judgement, a training-only control).
+ 
+     With ``end_at_first_contact: true`` (default false) the episode ends in the control step of the
+     first contact and counts as settled there: the approach values alone judge the landing, and
+@@ -93,6 +94,9 @@ class TouchdownMetrics(BindingBase):
+         self.maximum_horizontal_distance = float(get("maximum_horizontal_distance_m", 300.0))
+         self.maximum_altitude = float(get("maximum_altitude_m", 200.0))
+         self.end_at_first_contact = bool(get("end_at_first_contact", False))
++        # Training-only control of the transfer study (fourth simulated review, 2026-11-28): false
++        # drops the tilt-rate limit from the judgement, so the rate no longer decides success.
++        self.judge_tilt_rate_at_contact = bool(get("judge_tilt_rate_at_contact", True))
+         self.nozzle_clearance_counts_as_failure = bool(get("nozzle_clearance_counts_as_failure", False))
+         self.nozzle_failure_clearance = float(get("nozzle_failure_clearance_m", 0.0))
+         self.episode_length = float(context.shared_data["episode_length_seconds"])
+@@ -350,6 +354,8 @@ class TouchdownMetrics(BindingBase):
+         too_fast_sideways = touchdown["horizontal_speed"] > self.horizontal_speed_limit(touchdown["vertical_speed"])
+         too_tilted = touchdown["tilt"] > preset.maximum_touchdown_tilt
+         too_fast_turning = touchdown["tilt_rate"] > preset.maximum_touchdown_tilt_rate
++        if not self.judge_tilt_rate_at_contact:
++            too_fast_turning = torch.zeros_like(too_fast_turning)
+         any_limit_broken = too_fast_down | too_fast_sideways | too_tilted | too_fast_turning
+         propellant_depleted = propellant_used >= preset.usable_descent_propellant_at_start - 0.01
+ 
+diff --git a/src/lunarsim/slots/plant/analytic_point_mass.py b/src/lunarsim/slots/plant/analytic_point_mass.py
+index 0338fd6..2360381 100644
+--- a/src/lunarsim/slots/plant/analytic_point_mass.py
++++ b/src/lunarsim/slots/plant/analytic_point_mass.py
+@@ -18,6 +18,11 @@ Model (every physics substep, batched, semi-implicit Euler like the rigid-body p
+   change). The body rate is that turn divided by the substep, so the policy sees a rate and the
+   touchdown metric a tilt rate. The value used in T8 (1.3 s) is measured on the rigid-body lander
+   with the classical attitude controller: ``scripts/measure_attitude_time_constant.py``.
++- **Rate-limited lag** (``attitude_rate_limit_deg_per_s`` > 0 together with a lag; control asked
++  for by the fourth simulated review of the paper, 2026-11-28). The lagged turn of each substep
++  is capped at ``attitude_rate_limit_deg_per_s * dt``, so the thrust axis never turns faster than
++  that rate, as the rigid body flown by the attitude controller (rate limit 5 deg/s). The default
++  0 means no cap (the T8 lag).
+ 
+ In both modes the actuator torques are ignored. The training wrapper hands the direction over
+ (``receive_commanded_thrust_direction``) because the Command carries jet duties, not the
+@@ -44,9 +49,9 @@ and what the touchdown metric judges as the tilt rate, so it can change the tran
+   ``held_turn_rate_period_s`` (default 0.1 s, one policy decision: 5 control steps of 4 substeps
+   of 5 ms), held until the attitude turns again (an attitude at once with a rate).
+ 
+-Parameters: ``attitude_time_constant_s`` (default 0 = at once), ``body_rate_report`` (default
+-``physical``), ``held_turn_rate_period_s`` (default 0.1), ``minimum_mass_kg`` (as the rigid-body
+-plant).
++Parameters: ``attitude_time_constant_s`` (default 0 = at once), ``attitude_rate_limit_deg_per_s``
++(default 0 = no cap; only with a lag), ``body_rate_report`` (default ``physical``),
++``held_turn_rate_period_s`` (default 0.1), ``minimum_mass_kg`` (as the rigid-body plant).
+ """
+ 
+ from __future__ import annotations
+@@ -87,6 +92,11 @@ class AnalyticPointMassPlant(AnalyticRigidBodyPlant):
+         self.attitude_time_constant = float(self.parameters.get("attitude_time_constant_s", 0.0))
+         if self.attitude_time_constant < 0.0:
+             raise ValueError(f"attitude_time_constant_s must be zero or positive, not {self.attitude_time_constant}")
++        self.attitude_rate_limit = math.radians(float(self.parameters.get("attitude_rate_limit_deg_per_s", 0.0)))
++        if self.attitude_rate_limit < 0.0:
++            raise ValueError("attitude_rate_limit_deg_per_s must be zero (no cap) or positive")
++        if self.attitude_rate_limit > 0.0 and self.attitude_time_constant == 0.0:
++            raise ValueError("attitude_rate_limit_deg_per_s needs a lag (attitude_time_constant_s > 0)")
+         self.body_rate_report = str(self.parameters.get("body_rate_report", "physical"))
+         if self.body_rate_report not in ("physical", "zero", "held_turn_rate"):
+             raise ValueError(f"body_rate_report must be physical, zero or held_turn_rate, not {self.body_rate_report}")
+@@ -170,7 +180,8 @@ class AnalyticPointMassPlant(AnalyticRigidBodyPlant):
+ 
+         At once (time constant 0): the attitude along the commanded direction, zero rate. With a
+         lag: the shortest turn from the current thrust axis to the commanded direction, scaled by
+-        ``1 - exp(-dt / tau)``; the rate is that turn over ``dt``, in the body frame.
++        ``1 - exp(-dt / tau)`` and, with ``attitude_rate_limit_deg_per_s`` > 0, capped at that rate
++        times ``dt``; the rate is that turn over ``dt``, in the body frame.
+         """
+         if self.attitude_time_constant == 0.0:
+             orientation = quaternion_for_thrust_direction(self.commanded_thrust_direction, self.orientation)
+@@ -178,6 +189,10 @@ class AnalyticPointMassPlant(AnalyticRigidBodyPlant):
+         full_turn = shortest_rotation_between(body_up_axis_in_parent(self.orientation), self.commanded_thrust_direction)
+         fraction = 1.0 - math.exp(-dt / self.attitude_time_constant)
+         turn_vector = quaternion_to_rotation_vector(full_turn) * fraction  # parent frame, rad
++        if self.attitude_rate_limit > 0.0:
++            largest_turn = self.attitude_rate_limit * dt
++            turn_angle = turn_vector.norm(dim=1, keepdim=True)
++            turn_vector = turn_vector * (largest_turn / turn_angle.clamp_min(1e-12)).clamp(max=1.0)
+         angle = turn_vector.norm(dim=1)
+         partial_turn = quaternion_from_axis_angle(turn_vector, angle)
+         orientation = quaternion_multiply(partial_turn, self.orientation)
+diff --git a/tests/unit/test_actuator_review_controls.py b/tests/unit/test_actuator_review_controls.py
+new file mode 100644
+index 0000000..9241f37
+--- /dev/null
++++ b/tests/unit/test_actuator_review_controls.py
+@@ -0,0 +1,75 @@
++# SPDX-License-Identifier: BSD-3-Clause
++"""Review controls of the transfer study (CPU): ideal engine or ideal jets alone, and the latched engine cut-off."""
++
++import math
++
++import pytest
++from analytic_environment_support import make_actions, make_environment, set_start_states
++
++from lunarsim.core.binding import SlotName
++from lunarsim.core.message_types import MessageKey
++
++CONTROL_STEPS_PER_SECOND = 50
++
++
++def actuators_of(overrides: list[str]):
++    """Return the actuator binding of an analytic S1 environment built with ``overrides``."""
++    return make_environment("s1_terminal_truth", ["num_envs=2", *overrides]).bindings[SlotName.ACTUATORS]
++
++
++def test_ideal_engine_only_keeps_the_jet_limits():
++    """With ideal_engine_response=true the engine has no lag, slew limit or tail-off; the jets keep minimum pulse and valve delay."""
++    actuators = actuators_of(["actuators.ideal_engine_response=true"])
++    assert actuators.engine.lag_time_constant == 0.0
++    assert math.isinf(actuators.engine.maximum_throttle_rate)
++    assert actuators.engine.shutdown_decay_time == 0.0
++    assert actuators.jets.minimum_pulse_duration > 0.0
++
++
++def test_ideal_jets_only_keep_the_engine_limits():
++    """With ideal_jet_response=true the jets have no minimum pulse or valve delay; the engine keeps lag, slew limit and tail-off."""
++    actuators = actuators_of(["actuators.ideal_jet_response=true"])
++    assert actuators.jets.minimum_pulse_duration == 0.0
++    assert actuators.engine.lag_time_constant > 0.0
++    assert not math.isinf(actuators.engine.maximum_throttle_rate)
++    assert actuators.engine.shutdown_decay_time > 0.0
++
++
++def test_ideal_response_still_sets_both_parts():
++    """The earlier switch ideal_response=true keeps its meaning: engine and jets are both ideal."""
++    actuators = actuators_of(["actuators.ideal_response=true"])
++    assert actuators.ideal_engine_response and actuators.ideal_jet_response
++    assert actuators.engine.lag_time_constant == 0.0 and actuators.jets.minimum_pulse_duration == 0.0
++
++
++def test_latch_is_off_by_default_and_adds_no_input():
++    """Without the option the actuator reads only Command and StartState, as before."""
++    actuators = actuators_of([])
++    assert not actuators.engine_cutoff_latched_at_probe_contact
++    assert MessageKey.OBSERVATION not in actuators.requires
++
++
++def run_at_full_throttle(environment, seconds: float) -> float:
++    """Command 55 % throttle for ``seconds`` and return the engine's thrust fraction of environment 0."""
++    for _ in range(int(seconds * CONTROL_STEPS_PER_SECOND)):
++        environment.step(make_actions(environment, throttle=0.55))
++    return float(environment.bindings[SlotName.ACTUATORS].engine.thrust_fraction[0])
++
++
++def test_latched_cutoff_stops_the_engine_after_probe_contact_and_reset_clears_it():
++    """A start with the probes already on the ground shuts the engine for good; a new episode high up runs it again."""
++    latched = make_environment("s1_terminal_truth", ["num_envs=1", "actuators.engine_cutoff_latched_at_probe_contact=true"])
++    set_start_states(latched, altitude=1.0)  # the 1.73 m probes reach below the ground at once
++    assert run_at_full_throttle(latched, 1.5) == pytest.approx(0.0, abs=1e-6)
++    assert bool(latched.bindings[SlotName.ACTUATORS].engine_cut_off[0])
++
++    set_start_states(latched, altitude=50.0)  # far above the ground: no contact light
++    assert not bool(latched.bindings[SlotName.ACTUATORS].engine_cut_off[0])
++    assert run_at_full_throttle(latched, 1.5) == pytest.approx(0.55, abs=0.02)
++
++
++def test_without_the_latch_the_engine_keeps_running_on_the_ground():
++    """The standard actuators keep engine authority after probe contact (the setting of all earlier runs)."""
++    standard = make_environment("s1_terminal_truth", ["num_envs=1"])
++    set_start_states(standard, altitude=1.0)
++    assert run_at_full_throttle(standard, 1.5) == pytest.approx(0.55, abs=0.02)
+diff --git a/tests/unit/test_analytic_model_ablation.py b/tests/unit/test_analytic_model_ablation.py
+index 6aad003..4304953 100644
+--- a/tests/unit/test_analytic_model_ablation.py
++++ b/tests/unit/test_analytic_model_ablation.py
+@@ -332,3 +332,79 @@ def test_ppo_trains_two_iterations_with_the_policy_input_options(options):
+     runner = OnPolicyRunner(vector_environment, configuration, log_dir=None, device="cpu")
+     runner.learn(num_learning_iterations=2)
+     assert bool(torch.isfinite(read_truth(environment).position).all())
++
++
++# ---- controls of the fourth simulated review (2026-11-28) ----
++
++
++def test_rate_limited_lag_never_turns_faster_than_its_limit():
++    """With attitude_rate_limit_deg_per_s=5 a 15 degree command is followed at 5 deg/s at most, slower than the plain lag."""
++    environment = make_environment(
++        "s1_terminal_truth",
++        ["num_envs=1", END_AT_CONTACT, LAGGED, "plant.attitude_rate_limit_deg_per_s=5", "actuators.ideal_response=true"],
++        plant=POINT_MASS,
++    )
++    set_start_states(environment, altitude=80.0)
++    command = tilted_direction(1, 15.0)
++    step_time = environment.clock.control_step_duration
++    rates = []
++    for _ in range(int(round(1.0 / step_time))):
++        environment.set_commanded_thrust_direction(command)
++        environment.step(make_actions(environment, throttle=hover_throttle(environment)))
++        truth = read_truth(environment)
++        rates.append(math.degrees(float(truth.angular_velocity[0].norm())))
++    tilt_after_one_second = math.degrees(float(tilt_angle_from_vertical(truth.orientation_quaternion)[0]))
++    assert max(rates) <= 5.0 + 1e-3
++    assert max(rates) == pytest.approx(5.0, abs=1e-3)
++    assert tilt_after_one_second == pytest.approx(5.0, abs=0.05)
++
++
++def test_rate_limit_without_a_lag_is_refused():
++    """A rate limit needs the lag; with the attitude at once it would mean nothing and stops the build."""
++    with pytest.raises(ValueError, match="needs a lag"):
++        make_environment(
++            "s1_terminal_truth", ["num_envs=1", END_AT_CONTACT, "plant.attitude_rate_limit_deg_per_s=5"], plant=POINT_MASS
++        )
++
++
++def test_tilt_rate_judgement_can_be_switched_off_for_training():
++    """judge_tilt_rate_at_contact=false turns a touchdown that breaks only the tilt-rate limit into a success."""
++    outcomes = {}
++    for judge in (True, False):
++        environment = make_environment(
++            "s1_terminal_truth", ["num_envs=1", f"metrics.judge_tilt_rate_at_contact={str(judge).lower()}"]
++        )
++        metrics = environment.bindings[SlotName.METRICS]
++        limit = metrics.preset.maximum_touchdown_tilt_rate
++        for name in metrics.touchdown:
++            metrics.touchdown[name][:] = 0.0
++        metrics.touchdown["tilt_rate"][:] = 2.0 * limit
++        metrics.has_contact[:] = True
++        settled = torch.ones(1, dtype=torch.bool)
++        no = torch.zeros(1, dtype=torch.bool)
++        outcomes[judge] = int(metrics.classify(settled, no, no, torch.zeros(1))[0])
++    from lunarsim.slots.metrics.touchdown import OUTCOME_CODE
++
++    assert outcomes[True] == OUTCOME_CODE["tilt_rate_at_contact"]
++    assert outcomes[False] == OUTCOME_CODE["success"]
++
++
++def test_touchdown_tilt_rate_weight_zero_drops_the_rate_from_the_touchdown_term():
++    """touchdown_tilt_rate_weight=0 leaves the touchdown term blind to the tilt rate; the default charges it."""
++    from lunarsim.core.message_types import EpisodeEvents
++    from lunarsim.env.reward_terms import LandingRewardTerms
++
++    environment = make_environment("s1_terminal_truth", ["num_envs=1"])
++    preset = environment.bindings[SlotName.PLANT].preset
++    set_start_states(environment, altitude=80.0)
++    truth = read_truth(environment)
++    no = torch.zeros(1, dtype=torch.bool)
++    values = {name: torch.zeros(1) for name in ("vertical_speed", "horizontal_speed", "tilt", "tilt_rate")}
++    values["tilt_rate"][:] = preset.maximum_touchdown_tilt_rate
++    events = EpisodeEvents(terminated=no, truncated=no, first_contact=torch.ones(1, dtype=torch.bool), touchdown_values=values)
++    terms = {}
++    for weight in (1.0, 0.0):
++        reward = LandingRewardTerms({"touchdown_tilt_rate_weight": weight}, preset, 1, "cpu", 0.02)
++        terms[weight] = float(reward.compute(truth, events)[1]["touchdown"][0])
++    assert terms[1.0] == pytest.approx(-10.0)
++    assert terms[0.0] == 0.0

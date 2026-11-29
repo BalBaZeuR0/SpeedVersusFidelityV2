@@ -124,9 +124,9 @@ def draw_lander(axes) -> None:
     label(axes, "spring-damper strut along body z\nstroke 0.81 m, k = 78.8 kN/m,\ncritically damped", (-FOOTPAD_RADIUS - 0.15, 0.75), (-9.4, 2.5))
     label(axes, "dish footpad, Ø 0.94 m", (-FOOTPAD_RADIUS - 0.4, 0.1), (-9.4, 0.75))
     # Labels on the right.
-    label(axes, "RCS cluster: 4 jets × 445 N\nmin. pulse 14 ms,\nvalve delay 7 ms", (RCS_CLUSTER_ARM + 0.35, RCS_CLUSTER_HEIGHT), (4.2, 6.1))
+    label(axes, "RCS cluster, 4 jets × 445 N\nmin. pulse 14 ms,\nvalve delay 7 ms", (RCS_CLUSTER_ARM + 0.35, RCS_CLUSTER_HEIGHT), (4.2, 6.1))
     label(axes, "centre of mass\n7,327 kg at start\n(349 kg propellant)", (0.16, CENTRE_OF_MASS_HEIGHT - 0.05), (4.6, 3.55))
-    label(axes, "descent engine\nT = 10-65 % of 46.7 kN\nlag 0.08 s, slew 85 %/s,\ntail-off 0.5 s", (0.62, 0.95), (5.0, 1.75))
+    label(axes, "descent engine\nT = 10–65 % of 46.7 kN\nlag 0.08 s, slew 85 %/s,\ntail-off 0.5 s", (0.62, 0.95), (5.0, 1.75))
     axes.text(-6.0, -0.55, "flat ground, Coulomb friction μ = 0.4, lunar gravity 1.62 m/s²", fontsize=9, color=SECONDARY, va="center")
 
 
@@ -135,13 +135,13 @@ def draw_loop(axes) -> None:
     axes.set_xlim(0, 1)
     axes.set_ylim(0, 1)
     width = 0.70
-    box(axes, (0.55, 0.92), (width, 0.12), "PPO policy (MLP), 10 Hz\nthrottle + thrust-direction tilt (≤ 15°)", "white", LINE)
-    box(axes, (0.55, 0.74), (width, 0.12), "attitude controller, 50 Hz\ntilt command → RCS jet duties", "white", LINE)
-    box(axes, (0.55, 0.555), (width, 0.13), "actuators: engine lag, slew limit, tail-off;\nRCS minimum pulse and valve delay", "white", LINE)
-    box(axes, (0.365, 0.315), (0.32, 0.21), "analytic plant\npure PyTorch, 200 Hz\n6-DOF rigid body,\nanalytic spring legs", "#fbe3d4", ANALYTIC, fontsize=9)
+    box(axes, (0.55, 0.92), (width, 0.12), "PPO policy (MLP), 10 Hz\nthrottle and thrust-direction tilt (≤ 15° per axis)", "white", LINE)
+    box(axes, (0.55, 0.74), (width, 0.12), "attitude controller, 50 Hz\ntilt command to RCS jet duties", "white", LINE)
+    box(axes, (0.55, 0.555), (width, 0.13), "actuators with engine lag, slew limit, tail-off,\nRCS minimum pulse and valve delay", "white", LINE)
+    box(axes, (0.365, 0.315), (0.32, 0.21), "analytic plant\nPyTorch, 200 Hz\n6-DOF rigid body,\nanalytic spring legs", "#fbe3d4", ANALYTIC, fontsize=9)
     box(axes, (0.735, 0.315), (0.32, 0.21), "PhysX plant\nIsaac Lab, 200 Hz\narticulation, legs on\nprismatic spring joints", "#dce9f8", PHYSX, fontsize=9)
     axes.text(0.55, 0.315, "or", ha="center", va="center", fontsize=10, color=SECONDARY, fontweight="bold")
-    box(axes, (0.55, 0.08), (width, 0.11), "touchdown metric + reward\n(same rule and limits in both)", "white", LINE)
+    box(axes, (0.55, 0.08), (width, 0.11), "touchdown metric and reward\n(same rule and limits in both)", "white", LINE)
     for top, bottom in ((0.86, 0.80), (0.68, 0.62)):
         arrow(axes, (0.55, top), (0.55, bottom))
     arrow(axes, (0.50, 0.49), (0.40, 0.42))
@@ -160,27 +160,25 @@ def draw_checks(axes) -> None:
     axes.set_ylim(0, 1)
     height, y = 0.52, 0.62
     boxes = [
-        (0.115, 0.205, "Start (uniform)\naltitude 5-50 m\n$v_z$ -6 to 0 m/s, $v_x$, $v_y$ ±2 m/s\ntilt 0-10°", FLIGHT_FILL, FLIGHT_EDGE),
+        (0.115, 0.205, "Start (uniform)\nfootpad altitude 5–50 m\n$v_z$ −6 to 0 m/s, $v_x$, $v_y$ ±2 m/s\ntilt 0–10°", FLIGHT_FILL, FLIGHT_EDGE),
         (0.355, 0.2, "Powered descent\npolicy flies until a\nfootpad force > 100 N", FLIGHT_FILL, FLIGHT_EDGE),
         (0.605, 0.225, "First contact\n(values one step before)\n$v_z$ ≤ 3.05 m/s, $v_h$ ≤ 1.22 m/s*\ntilt ≤ 6°, tilt rate ≤ 2°/s", CHECK_FILL, CHECK_EDGE),
-        (0.865, 0.225, "Settle (≤ 10 s)\nspeed < 0.02 m/s and\nrate < 0.5°/s for 1 s;\nno tip-over, no body strike", CHECK_FILL, CHECK_EDGE),
+        (0.865, 0.225, "Settle (≤ 10 s)\nspeed < 0.02 m/s and\nrate < 0.5°/s for 1 s,\nno tip-over, no body strike", CHECK_FILL, CHECK_EDGE),
     ]
     for x, width, text, fill, edge in boxes:
         box(axes, (x, y), (width, height), text, fill, edge, fontsize=9.5)
     for (x0, w0, *_), (x1, w1, *_) in zip(boxes, boxes[1:]):
         arrow(axes, (x0 + w0 / 2 + 0.005, y), (x1 - w1 / 2 - 0.005, y))
-    axes.text(0.865, 0.27, "→ success", ha="center", fontsize=10, color=CHECK_EDGE, fontweight="bold")
-    axes.text(0.355, 0.24, "fails: out of bounds (300 m / 200 m),\npropellant depleted, time limit 90 s", ha="center", va="center", fontsize=8.8, color=NOTE)
-    axes.text(0.605, 0.24, "the simplified models of the ablation\nend the training episode here (no settle)", ha="center", va="center", fontsize=8.8, color=NOTE)
-    axes.text(0.01, 0.05, "* above 2.13 m/s vertical the horizontal limit falls linearly to 0 at 3.05 m/s; limits from the LM landing-gear "
-              "design envelope (NASA TN D-6850). Held-out evaluation: the same 4,096 starts for every policy.",
+    axes.text(0.865, 0.27, "success", ha="center", fontsize=10, color=CHECK_EDGE, fontweight="bold")
+    axes.text(0.01, 0.05, "* above 2.13 m/s vertical the horizontal limit falls linearly to 0 at 3.05 m/s. Limits from the LM landing-gear "
+              "design envelope (NASA TN D-6850).",
               fontsize=8.3, color=SECONDARY)
 
 
 def main() -> None:
     """Draw the three panels and save the figure as PNG and PDF."""
     figure = plt.figure(figsize=(13.6, 8.6), facecolor="white")
-    draw_lander(panel(figure, (0.015, 0.355, 0.585, 0.63), "a  Lander model (Apollo LM preset, to scale)"))
+    draw_lander(panel(figure, (0.015, 0.355, 0.585, 0.63), "a  Lander model (Apollo LM, to scale)"))
     draw_loop(panel(figure, (0.615, 0.355, 0.37, 0.63), "b  Same loop, two plants"))
     draw_checks(panel(figure, (0.015, 0.015, 0.97, 0.325), "c  One episode and its checks"))
     for suffix in ("png", "pdf"):

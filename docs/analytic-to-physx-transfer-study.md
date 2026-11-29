@@ -3,7 +3,7 @@ id: analytic-to-physx-transfer-study
 title: Analytic-to-PhysX transfer study
 type: plan
 status: current
-updated: 2026-11-26
+updated: 2026-11-28
 summary: Revision of the rejected "Speed versus Fidelity" paper as an RL transfer study on LunarSim v2 - question, tests T1-T9, decisions, machine.
 ---
 
@@ -330,6 +330,84 @@ Results (queue finished 2026-11-26 19:26, commit 79c5447; summary script
 - Paper text: the claim "the policy must observe the turning" was replaced by "the turn rate must
   enter the training signal".
 
+## Revision round 4 experiments (simulated Acta Astronautica review with a new panel, 2026-11-28)
+
+Run names start with `t11_`. Decision package, revision plan and the reading rules written before
+the runs: `paper/acta_astronautica V2/paper/ars_review_round4/` (`revizyon_hedefleri.md`). Queue:
+`scripts/noron/transfer_study_revision_round4.sh`. Same training and PhysX evaluation, seeds 0-4.
+The user asked for the single-channel controls and the rate-limited lag (2026-11-28).
+
+New options (defaults keep the old behaviour):
+- `plant.attitude_rate_limit_deg_per_s` (point mass with a lag): the lagged turn of each substep is
+  capped at that rate times the substep (5 deg/s = the attitude controller's rate limit).
+- `metrics.judge_tilt_rate_at_contact` (default true): false drops the tilt-rate limit from the
+  judgement. Training only.
+- `training.reward.touchdown_tilt_rate_weight` (default 1): 0 drops the tilt rate from the
+  touchdown term. Training only.
+- `training.critic_observation=none` already existed: the critic then gets the policy input
+  (`runner_configuration`: `obs_groups.critic = ["policy"]`), which in 5h has the rate set to zero.
+- `scripts/measure_turn_rates_in_closed_loop.py` flies exported policies in an analytic plant at
+  every control step and reports body-rate percentiles until first contact and the tilt rate at
+  contact. `scripts/measure_attitude_time_constant.py` now also prints the peak body rate and the
+  lag's peak turn rate, and writes JSON (`--output`).
+
+Rate at a tilt step (`runs/_analysis/attitude_time_constant.json`, analytic rigid body with the
+attitude controller, against the lagged point mass with tau 1.3 s):
+
+| Step | 63.2 % time | Rigid body peak rate | Lag peak rate |
+|---|---|---|---|
+| 2 deg | 1.289 s | 1.46 deg/s | 1.54 deg/s |
+| 5 deg | 1.292 s | 3.82 deg/s | 3.84 deg/s |
+| 10 deg | 1.606 s | 4.92 deg/s | 7.68 deg/s |
+| 15 deg | 2.203 s | 4.92 deg/s | 11.52 deg/s |
+
+| Run | What | Answers |
+| --- | --- | --- |
+| `t11_b5_no_rate_penalty` | b5, reward rate penalty 0 | R3 (reward channel) |
+| `t11_b5h_critic_without_rate` | 5h + critic on the masked policy input | R3 (critic channel) |
+| `t11_b5_no_tilt_rate_check` | b5, tilt-rate check and touchdown-term share off in training | R3, R4 (task channel) |
+| `t11_b5_rate_limited` | b5 with the turn capped at 5 deg/s | R5, R6 |
+| `t11_b5_rate_limited_zero_rate` | as above, zero rate everywhere, flown with zero rate input | R5, R6 |
+| turn rates (`runs/_analysis/turn_rates_*.json`) | b5 policies in their own model and in the analytic rigid body; Q1 analytic policies in the rigid body | R6 |
+
+Results (queue finished 2026-11-28 22:49; `runs/_analysis/t11_summary.py`, output
+`t11_summary.txt`, per-seed table `export/t11_revision_in_physx.csv`). Success in PhysX, standard
+rule, mean of 5 seeds with the t-based 95 % CI:
+
+| Run | Success | Seeds | Welch difference |
+|---|---|---|---|
+| step (5) (reference) | 90.7 % (87.2-94.3) | 93.3, 91.2, 85.9, 92.5, 90.7 | |
+| 5h (reference for C2) | 92.9 % (90.8-95.0) | | |
+| C1 no rate penalty | 89.1 % (82.5-95.7) | 87.9, 81.7, 95.2, 93.2, 87.5 | -1.6 vs step (5) (-8.2 to +4.9) |
+| C2 critic without rate | 93.2 % (89.7-96.7) | 92.2, 93.3, 96.4, 95.0, 89.1 | +0.3 vs 5h (-3.2 to +3.8) |
+| C3 no tilt-rate check | 1.9 % (0.1-3.7) | 0.4, 1.7, 4.2, 1.8, 1.5 | -88.8 vs step (5) (-92.3 to -85.3) |
+| RL1 rate-limited lag | 85.8 % (72.7-98.9) | 95.8, 69.7, 89.0, 93.3, 81.4 | -4.9 vs step (5) (-17.8 to +8.0) |
+| RL2 rate-limited, zero rate | 9.2 % (5.2-13.3) | 6.2, 12.9, 12.1, 9.2, 5.8 | -76.6 vs RL1 (-89.5 to -63.7); +8.5 vs 5z (+4.4 to +12.5) |
+
+Readings by the rules written before the runs:
+- C1 and C2 are at or above 80 %: the reward rate penalty and the critic input are not needed
+  while the other channels carry the rate.
+- C3 is below 10 %: the tilt-rate check at contact (with its touchdown-term share) is needed.
+  Joint reading "only C3 falls": the rate acts through the tilt-rate criterion of the training task.
+  C3 policies fail by tilt at contact (51 %) and tilt rate at contact (29 %), like 5z (53 %, 16 %);
+  their median tilt rate at contact in PhysX is 5.0 deg/s, against 0.5 deg/s for step (5).
+- RL1 is below step (5) minus 3 points. Report the loss, -4.9 points, with its Welch CI
+  (-17.8 to +8.0), which includes zero. One seed is low (69.7 %).
+- RL2 is below 10 %: the rate requirement holds also for a lag whose rates are capped at
+  5 deg/s. The value is close to the boundary (CI upper end 13.3 %); it is 8.5 points above 5z.
+
+Closed-loop turn rates (pooled, 5 policies x 4,096 starts, deg/s):
+
+| Configuration | In flight p50 / p99 / max | Episode peak p50 | At first contact p99 |
+|---|---|---|---|
+| step (5) policies in their lagged point mass | 2.1 / 13.0 / 23.2 | 10.3 | 2.3 |
+| the same policies in the analytic rigid body | 2.7 / 7.0 / 7.1 | 6.5 | 5.1 |
+| Q1 full-model policies in the analytic rigid body | 2.7 / 7.0 / 7.1 | 5.5 | 2.7 |
+
+The uncapped lag reports in-flight rates up to 23 deg/s, which the rigid body never reaches (its
+maximum is about 7 deg/s, the 5 deg/s limit plus overshoot). Near contact the lag's rates are small
+(p99 2.3 deg/s), so the tilt-rate check that the policies learn against is judged on realistic values.
+
 ## Scope (proposal 2026-11-21, after the user's RL framing)
 
 The paper answers "Can a landing policy trained in a fast analytic simulator land as well in full
@@ -355,3 +433,72 @@ command sets `PYTHONPATH=<this clone>/src` so this clone's code is imported (che
 - uses: [[analytic-simulator]]
 - compares with: [[ppo-landing-agent]]
 - baseline: [[milestone-1b-results]]
+
+
+## Revision before submission: actuator split and latched cut-off (T12, 2026-11-29)
+
+The user asked to answer two expected reviewer questions before submission ("Proceed",
+2026-11-29). Reading rules were written before the runs:
+`paper/acta_astronautica V2/paper/ars_review_round6/reading_rules_t12.md`.
+
+- New actuator options (`engine_rcs_pulse`):
+  - `ideal_engine_response` and `ideal_jet_response` default to `ideal_response`, so every
+    earlier run reproduces;
+  - `engine_cutoff_latched_at_probe_contact` keeps the engine off after the first probe contact.
+    It reads the contact light from the Observation, so it needs no truth access.
+- Tests: `tests/unit/test_actuator_review_controls.py` (6 tests, CPU).
+- Queue: `scripts/noron/transfer_study_revision_round7.sh`, with models 2E (step 1 + ideal
+  engine), 2J (step 1 + ideal jets), FL (full model with latch) and 1L (step 1 with latch);
+  5 seeds each. The latched models are also flown with the latch.
+- Smoke check: an unlatched full-model policy flown with the latch lands 50.8 % of 256 starts,
+  against 97.3 % without it. The latch acts in PhysX.
+
+Results (queue finished 2026-11-29 07:26; `runs/_analysis/t12_summary.py`, output in
+`runs/_analysis/t12_summary.txt`, per-seed table `runs/_analysis/export/t12_revision_in_physx.csv`):
+
+- **Actuator split: the engine explains the step (2) loss.** At first contact, 2E loses 25.7 points
+  against step (1) (seed-paired 95 % CI 4.6 to 46.7), and 2J loses −0.1 (−0.9 to +0.8). The
+  reference loss of step (2) is 20.4 points.
+- **Latch.**
+  - 1L lands 97.2 % under the standard rule (seeds 96.9–97.4), 0.7 points below the unlatched full
+    model (Welch CI −1.4 to +0.1), with no unsettled touchdowns.
+  - FL trained unstably. In all 5 seeds training success reached 93–96 % within 130 iterations and
+    then fell. Seeds 0, 2 and 4 ended at 21, 37 and 19 % (reported, not replaced, as fixed in
+    advance), and seeds 1 and 3 recovered to 94 and 97 %.
+  - In PhysX, FL lands 54.3 % (seeds 22.0, 95.2, 40.7, 96.6, 17.0).
+  - The rule "1L within 3 points of FL" is met (+42.8, CI −5.6 to +91.3), but the informative
+    comparison is 1L against the unlatched full model.
+  - The cause of the FL instability was not investigated.
+- Learning times: 2E 792 s, 2J 821 s, FL 813 s, 1L 810 s (mean of 5).
+
+## Revision before submission: factorial split of C3 and a second start set (T13, 2026-11-29)
+
+Asked for by the external mock review of 2026-11-29 (Reviewer 3, major comments 2 and 5). Reading
+rules were written before the runs:
+`paper/acta_astronautica V2/paper/ars_review_round6/reading_rules_t13.md`.
+
+- Queue: `scripts/noron/transfer_study_revision_round8.sh` (commit 8021660).
+  - C3c `t13_b5_no_tilt_rate_reward_share`: the tilt-rate check is kept and its share of the
+    touchdown term is set to 0.
+  - C3r `t13_b5_no_tilt_rate_success_check`: the check is dropped and its share is kept.
+  - Both use the lagged point mass of step (5), 5 seeds, and PhysX evaluation on the starts of seed 1000.
+  - The 20 final Q1 policies were also flown in PhysX on 4,096 starts of seed 2000.
+
+Results (queue finished 2026-11-29 09:55; `runs/_analysis/t13_summary.py`, output in
+`runs/_analysis/t13_summary.txt`, tables `runs/_analysis/export/t13_factorial_in_physx.csv` and
+`t13_q1_starts2000_in_physx.csv`):
+
+- **Factorial: the success check carries most of the effect.**
+  - C3c lands 90.8 % (seeds 95.4, 77.2, 97.8, 93.2, 90.1), +0.0 points against step (5)
+    (Welch CI −9.8 to +9.9).
+  - C3r lands 32.2 % (seeds 26.2, 39.7, 28.3, 36.3, 30.6), −58.5 points (CI −65.4 to −51.6), with
+    training success 98.8–99.3 %. It mostly fails on tilt rate (39.4 %) and tilt (21.0 %) at contact.
+  - C3r − C3 = +30.3 points (CI 23.5 to 37.2): the share alone recovers part of the loss.
+  - By the rule this is the "in between" case, so both are reported with intervals.
+- **Second start set (seed 2000).**
+  - Analytic route 97.55 %, PhysX route 97.40 %; route difference +0.15 points (Welch CI −0.16
+    to +0.47), inside ±1.
+  - Both routes land less than on seed 1000: analytic −0.39, PhysX −0.54 points. The PhysX
+    shift exceeds the 0.5-point limit, so by the rule the difference is reported. Absolute success
+    depends slightly on the start set; the route difference does not.
+- Learning times: C3c 692 s, C3r 706 s (mean of 5).

@@ -10,15 +10,21 @@ attitude commands into jet duties (``PolicyActionAdapter`` in ``attitude_command
 The lander starts upright and hovers at the hover throttle; at t = 0 the commanded thrust
 direction steps to a tilt of ``--tilts`` degrees towards site +x and stays there. Per step the
 script prints the time at which the tilt reaches 63.2 % of the step (the time constant of a
-first-order lag with the same rise), the 10-90 % rise time and the overshoot.
+first-order lag with the same rise), the 10-90 % rise time, the overshoot and the peak body rate.
+Beside the rigid body it prints the peak turn rate that the lagged point mass reports for the same
+step (``1 - exp(-dt / tau)`` of the step in the first substep, over the substep), so the two rates
+can be compared (fourth simulated review of the paper, 2026-11-28). ``--output`` also writes the
+results as JSON.
 
 Run (CPU, no Isaac Sim):
     python scripts/measure_attitude_time_constant.py --tilts 5 10 15
+    python scripts/measure_attitude_time_constant.py --tilts 2 5 10 15 --output runs/_analysis/attitude_time_constant.json
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import math
 
 import torch
@@ -71,7 +77,7 @@ def measure_step_response(tilt_degrees: float, duration_s: float) -> dict[str, f
     step_duration = environment.clock.control_step_duration
     reader = TruthReader()
 
-    times, tilts = [0.0], [0.0]
+    times, tilts, body_rates = [0.0], [0.0], [0.0]
     for step in range(1, int(round(duration_s / step_duration)) + 1):
         observation = observations["policy"]
         orientation = observation[:, layout.ORIENTATION_QUATERNION]
@@ -84,6 +90,7 @@ def measure_step_response(tilt_degrees: float, duration_s: float) -> dict[str, f
         truth = environment.bus.read(MessageKey.TRUTH_STATE, reader)
         times.append(step * step_duration)
         tilts.append(math.degrees(float(tilt_angle_from_vertical(truth.orientation_quaternion)[0])))
+        body_rates.append(math.degrees(float(truth.angular_velocity[0].norm())))
 
     return {
         "tilt_step_deg": tilt_degrees,
@@ -92,7 +99,17 @@ def measure_step_response(tilt_degrees: float, duration_s: float) -> dict[str, f
         - first_time_at_or_above(times, tilts, 0.1 * tilt_degrees),
         "overshoot_percent": 100.0 * (max(tilts) - tilt_degrees) / tilt_degrees,
         "final_tilt_deg": tilts[-1],
+        "peak_body_rate_deg_per_s": max(body_rates),
     }
+
+
+def lagged_point_mass_peak_turn_rate(tilt_degrees: float, time_constant_s: float, physics_step_s: float) -> float:
+    """Return the turn rate, deg/s, that the lagged point mass reports in the first substep of a tilt step.
+
+    The lag turns the fraction ``1 - exp(-dt / tau)`` of the remaining angle each substep, so the
+    first substep after the step carries the largest turn; its rate is that turn over ``dt``.
+    """
+    return tilt_degrees * (1.0 - math.exp(-physics_step_s / time_constant_s)) / physics_step_s
 
 
 def main() -> None:
@@ -100,14 +117,27 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--tilts", type=float, nargs="+", default=[5.0, 10.0, 15.0], help="tilt steps in degrees")
     parser.add_argument("--duration", type=float, default=6.0, help="flight time per step, s")
+    parser.add_argument("--time-constant", type=float, default=1.3, help="lag of the point mass for the rate comparison, s")
+    parser.add_argument("--physics-step", type=float, default=0.005, help="physics substep of the point mass, s")
+    parser.add_argument("--output", type=str, default=None, help="also write the results to this JSON file")
     arguments = parser.parse_args()
+    results = []
     for tilt_degrees in arguments.tilts:
         result = measure_step_response(tilt_degrees, arguments.duration)
+        result["lagged_point_mass_peak_turn_rate_deg_per_s"] = lagged_point_mass_peak_turn_rate(
+            tilt_degrees, arguments.time_constant, arguments.physics_step
+        )
+        results.append(result)
         print(
             f"tilt step {result['tilt_step_deg']:5.1f} deg: 63.2 % after {result['time_to_63_percent_s']:.3f} s, "
             f"10-90 % rise {result['rise_time_10_to_90_percent_s']:.3f} s, overshoot {result['overshoot_percent']:.1f} %, "
-            f"tilt after {arguments.duration:.0f} s {result['final_tilt_deg']:.2f} deg"
+            f"tilt after {arguments.duration:.0f} s {result['final_tilt_deg']:.2f} deg, "
+            f"peak body rate {result['peak_body_rate_deg_per_s']:.2f} deg/s "
+            f"(lagged point mass, tau {arguments.time_constant} s: {result['lagged_point_mass_peak_turn_rate_deg_per_s']:.2f} deg/s)"
         )
+    if arguments.output:
+        with open(arguments.output, "w", encoding="utf-8") as file:
+            json.dump({"time_constant_s": arguments.time_constant, "steps": results}, file, indent=2)
 
 
 if __name__ == "__main__":

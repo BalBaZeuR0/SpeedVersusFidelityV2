@@ -5,6 +5,10 @@ binding: analytic_point_mass
 # towards the command, in s (option B); T8 uses 1.3 s, measured on the rigid-body lander with the
 # classical attitude controller (scripts/measure_attitude_time_constant.py, 2 and 5 deg steps).
 attitude_time_constant_s: 0.0
+# 0: no cap. > 0 (with a lag): the thrust axis turns at most this fast, deg/s, like the rigid body
+# flown by the attitude controller (rate limit 5 deg/s). Rate-limited-lag control, fourth simulated
+# review of the paper (2026-11-28).
+attitude_rate_limit_deg_per_s: 0.0
 # What the plant reports as the body rate (the policy observes it; the touchdown metric judges it as
 # the tilt rate). physical (T8): zero at once, the turn rate with a lag. zero: always zero (a lag
 # without a rate). held_turn_rate: the latest attitude change over held_turn_rate_period_s, held

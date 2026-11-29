@@ -18,6 +18,11 @@ Model (every physics substep, batched, semi-implicit Euler like the rigid-body p
   change). The body rate is that turn divided by the substep, so the policy sees a rate and the
   touchdown metric a tilt rate. The value used in T8 (1.3 s) is measured on the rigid-body lander
   with the classical attitude controller: ``scripts/measure_attitude_time_constant.py``.
+- **Rate-limited lag** (``attitude_rate_limit_deg_per_s`` > 0 together with a lag; control asked
+  for by the fourth simulated review of the paper, 2026-11-28). The lagged turn of each substep
+  is capped at ``attitude_rate_limit_deg_per_s * dt``, so the thrust axis never turns faster than
+  that rate, as the rigid body flown by the attitude controller (rate limit 5 deg/s). The default
+  0 means no cap (the T8 lag).
 
 In both modes the actuator torques are ignored. The training wrapper hands the direction over
 (``receive_commanded_thrust_direction``) because the Command carries jet duties, not the
@@ -44,9 +49,9 @@ and what the touchdown metric judges as the tilt rate, so it can change the tran
   ``held_turn_rate_period_s`` (default 0.1 s, one policy decision: 5 control steps of 4 substeps
   of 5 ms), held until the attitude turns again (an attitude at once with a rate).
 
-Parameters: ``attitude_time_constant_s`` (default 0 = at once), ``body_rate_report`` (default
-``physical``), ``held_turn_rate_period_s`` (default 0.1), ``minimum_mass_kg`` (as the rigid-body
-plant).
+Parameters: ``attitude_time_constant_s`` (default 0 = at once), ``attitude_rate_limit_deg_per_s``
+(default 0 = no cap; only with a lag), ``body_rate_report`` (default ``physical``),
+``held_turn_rate_period_s`` (default 0.1), ``minimum_mass_kg`` (as the rigid-body plant).
 """
 
 from __future__ import annotations
@@ -87,6 +92,11 @@ class AnalyticPointMassPlant(AnalyticRigidBodyPlant):
         self.attitude_time_constant = float(self.parameters.get("attitude_time_constant_s", 0.0))
         if self.attitude_time_constant < 0.0:
             raise ValueError(f"attitude_time_constant_s must be zero or positive, not {self.attitude_time_constant}")
+        self.attitude_rate_limit = math.radians(float(self.parameters.get("attitude_rate_limit_deg_per_s", 0.0)))
+        if self.attitude_rate_limit < 0.0:
+            raise ValueError("attitude_rate_limit_deg_per_s must be zero (no cap) or positive")
+        if self.attitude_rate_limit > 0.0 and self.attitude_time_constant == 0.0:
+            raise ValueError("attitude_rate_limit_deg_per_s needs a lag (attitude_time_constant_s > 0)")
         self.body_rate_report = str(self.parameters.get("body_rate_report", "physical"))
         if self.body_rate_report not in ("physical", "zero", "held_turn_rate"):
             raise ValueError(f"body_rate_report must be physical, zero or held_turn_rate, not {self.body_rate_report}")
@@ -170,7 +180,8 @@ class AnalyticPointMassPlant(AnalyticRigidBodyPlant):
 
         At once (time constant 0): the attitude along the commanded direction, zero rate. With a
         lag: the shortest turn from the current thrust axis to the commanded direction, scaled by
-        ``1 - exp(-dt / tau)``; the rate is that turn over ``dt``, in the body frame.
+        ``1 - exp(-dt / tau)`` and, with ``attitude_rate_limit_deg_per_s`` > 0, capped at that rate
+        times ``dt``; the rate is that turn over ``dt``, in the body frame.
         """
         if self.attitude_time_constant == 0.0:
             orientation = quaternion_for_thrust_direction(self.commanded_thrust_direction, self.orientation)
@@ -178,6 +189,10 @@ class AnalyticPointMassPlant(AnalyticRigidBodyPlant):
         full_turn = shortest_rotation_between(body_up_axis_in_parent(self.orientation), self.commanded_thrust_direction)
         fraction = 1.0 - math.exp(-dt / self.attitude_time_constant)
         turn_vector = quaternion_to_rotation_vector(full_turn) * fraction  # parent frame, rad
+        if self.attitude_rate_limit > 0.0:
+            largest_turn = self.attitude_rate_limit * dt
+            turn_angle = turn_vector.norm(dim=1, keepdim=True)
+            turn_vector = turn_vector * (largest_turn / turn_angle.clamp_min(1e-12)).clamp(max=1.0)
         angle = turn_vector.norm(dim=1)
         partial_turn = quaternion_from_axis_angle(turn_vector, angle)
         orientation = quaternion_multiply(partial_turn, self.orientation)

@@ -1,0 +1,41 @@
+{
+  "time_constant_s": 1.3,
+  "steps": [
+    {
+      "tilt_step_deg": 2.0,
+      "time_to_63_percent_s": 1.2887218618268197,
+      "rise_time_10_to_90_percent_s": 3.1446845075572516,
+      "overshoot_percent": 13.906381769385657,
+      "final_tilt_deg": 2.278127635387713,
+      "peak_body_rate_deg_per_s": 1.4566487243575261,
+      "lagged_point_mass_peak_turn_rate_deg_per_s": 1.535506747986659
+    },
+    {
+      "tilt_step_deg": 5.0,
+      "time_to_63_percent_s": 1.2917571557125076,
+      "rise_time_10_to_90_percent_s": 2.5911010993165786,
+      "overshoot_percent": 1.5480594663126013,
+      "final_tilt_deg": 5.07740297331563,
+      "peak_body_rate_deg_per_s": 3.823944586081461,
+      "lagged_point_mass_peak_turn_rate_deg_per_s": 3.8387668699666477
+    },
+    {
+      "tilt_step_deg": 10.0,
+      "time_to_63_percent_s": 1.6064969573134331,
+      "rise_time_10_to_90_percent_s": 2.553866977540409,
+      "overshoot_percent": -1.14133605711638,
+      "final_tilt_deg": 9.885866394288362,
+      "peak_body_rate_deg_per_s": 4.916644652802448,
+      "lagged_point_mass_peak_turn_rate_deg_per_s": 7.6775337399332955
+    },
+    {
+      "tilt_step_deg": 15.0,
+      "time_to_63_percent_s": 2.202653991336566,
+      "rise_time_10_to_90_percent_s": 2.9995968036727008,
+      "overshoot_percent": -1.9847477372146354,
+      "final_tilt_deg": 14.702287839417805,
+      "peak_body_rate_deg_per_s": 4.916644652802448,
+      "lagged_point_mass_peak_turn_rate_deg_per_s": 11.516300609899943
+    }
+  ]
+}
