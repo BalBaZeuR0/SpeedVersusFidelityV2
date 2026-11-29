@@ -2,8 +2,8 @@ cff-version: 1.2.0
 message: "If you use this software or data, please cite it as below."
 type: software
 title: "SpeedVersusFidelityV2: analytic-to-PhysX transfer of reinforcement-learning lunar landing policies (code, trained policies and results)"
-version: "1.0"
-date-released: "2026-11-27"
+version: "1.1"
+date-released: "2026-11-29"
 license: BSD-3-Clause
 repository-code: "https://github.com/BalBaZeuR0/SpeedVersusFidelityV2"
 keywords:

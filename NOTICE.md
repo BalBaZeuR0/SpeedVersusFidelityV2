@@ -3,8 +3,14 @@
 This study runs inside **LunarSim v2**, an Isaac Lab lunar-landing simulator by Muhammed Emin Onay
 (GitHub [@MEO41](https://github.com/MEO41)), BSD 3-Clause License, used with the author's
 permission. LunarSim v2 is public at <https://github.com/MEO41/lunarsimv2>; **none of its code is
-included here.** The study branch `analytic-simulator` there started from commit `9c21e15`; the
-results of this repository and of the paper were produced with its commit `60b1668`.
+included here** apart from the patch described below. The study branch `analytic-simulator` there started from commit `9c21e15`; the
+results T1-T10 of this repository and of the paper were produced with its commit `60b1668`. The
+revision controls T11-T13 were produced with the later study commit `a2969ea`, which is not on
+GitHub: `patches/lunarsimv2_60b1668_to_a2969ea.patch` holds its changes to `src/`, `configs/`,
+`scripts/` and `tests/` (applied on top of `60b1668` it gives that code exactly). The patch touches
+LunarSim v2 files (BSD 3-Clause, copyright Muhammed Emin Onay); it adds the actuator options of T12
+(ideal engine or jets alone, latched engine cut-off), the rate-limit and judgement options of T11
+and T13, and their unit tests.
 
 ## What this repository contains
 
@@ -19,6 +25,8 @@ Only files written for this study:
 - `scripts/noron/*.sh`, `scripts/plot_results.py`, `scripts/summarize_transfer_study.py`,
   `scripts/draw_method_figure.py`, `scripts/measure_attitude_time_constant.py` (the last one runs
   inside LunarSim v2)
+- `patches/`: the LunarSim v2 code changes of T11-T13 (see above)
+- `scripts/measure_turn_rates_in_closed_loop.py` (runs inside LunarSim v2), `results/turn_rates/`
 - `docs/`: study notes (they link to LunarSim v2 notes that are not in this repository)
 - `policies/`: the final policy of each training of the study (`policy.pt`) with its run manifest
 - `results/`, `plots/`, `assets/`: exported results (including `results/per_start/`, one row per

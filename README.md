@@ -4,7 +4,7 @@
 
 PPO landing policies for an Apollo-class lunar module are trained in two simulators that share everything except the physics: a pure-torch analytic rigid-body model with spring legs, and PhysX rigid-body physics in Isaac Lab.
 Each policy is then flown in both simulators on the same 4,096 held-out starts, and a model ablation shows which simplifications of the analytic model break the transfer.
-This repository holds the analytic plants, the study scripts, the exported results, the 85 trained policies, the per-start outcomes of every final evaluation and the figures; it replaces an earlier hopper study ([SpeedVersusFidelity](https://github.com/BalBaZeuR0/SpeedVersusFidelity)).
+This repository holds the analytic plants, the study scripts, the exported results, the 140 trained policies, the per-start outcomes of every final evaluation and the figures; it replaces an earlier hopper study ([SpeedVersusFidelity](https://github.com/BalBaZeuR0/SpeedVersusFidelity)).
 
 ![Success in PhysX during training and transfer success](assets/hero.png)
 
@@ -67,7 +67,7 @@ With the PPO policy in the loop, the analytic simulator steps 1.6× faster than 
 
 - Python 3.10 or newer (checked with 3.12)
 - numpy, pandas, scipy, matplotlib (for the summary and the figures)
-- To rerun the simulations: LunarSim v2 ([MEO41/lunarsimv2](https://github.com/MEO41/lunarsimv2), branch `analytic-simulator`, commit `60b1668`; see `NOTICE.md`), Isaac Sim 6.0.1 with Isaac Lab, and an NVIDIA GPU
+- To rerun the simulations: LunarSim v2 ([MEO41/lunarsimv2](https://github.com/MEO41/lunarsimv2), branch `analytic-simulator`, commit `60b1668`, plus `patches/lunarsimv2_60b1668_to_a2969ea.patch` of this repository for T11-T13; see `NOTICE.md`), Isaac Sim 6.0.1 with Isaac Lab, and an NVIDIA GPU
 
 ### Steps
 
@@ -127,7 +127,15 @@ T8: trained in simpler analytic models, flown in PhysX (5 seeds); standard rule 
 
 ### Rerun the study (needs LunarSim v2 and Isaac Lab)
 
-The study branch `analytic-simulator` of LunarSim v2 (commit `60b1668`) already contains `src/`, `configs/` and `scripts/noron/` of this repository. Check it out, then on the GPU machine:
+The study branch `analytic-simulator` of LunarSim v2 (commit `60b1668`) contains `src/`, `configs/` and `scripts/noron/` of this repository as used for T1-T10. The revision controls T11-T13 were run with the study's later commit `a2969ea`, which is not on GitHub; its code changes are in `patches/`. Apply them on top of `60b1668` to get that code exactly:
+
+```bash
+git clone -b analytic-simulator https://github.com/MEO41/lunarsimv2.git && cd lunarsimv2
+git checkout 60b1668
+git apply /path/to/SpeedVersusFidelityV2/patches/lunarsimv2_60b1668_to_a2969ea.patch
+```
+
+Then, on the GPU machine:
 
 ```bash
 bash scripts/noron/transfer_study_gate.sh            # one seed: train in both simulators, fly each policy in both
@@ -138,6 +146,10 @@ bash scripts/noron/transfer_study_t8_ablation.sh     # model ablation b1-b3 (T8)
 bash scripts/noron/transfer_study_t8_lag.sh          # model ablation b4-b5 (T8)
 bash scripts/noron/transfer_study_revision_round1.sh # body-rate controls, tau sweep, 10 ms step (T9)
 bash scripts/noron/transfer_study_revision_round2.sh # rate hidden from the policy, previous action, refined PhysX (T10)
+bash scripts/noron/transfer_study_revision_round4.sh # reward, critic and task channels of the rate; rate-limited lag (T11)
+bash scripts/noron/transfer_study_revision_round7.sh # ideal engine or jets alone; latched engine cut-off (T12)
+bash scripts/noron/transfer_study_revision_round8.sh # factorial split of the tilt-rate check; second start set (T13)
+python scripts/measure_turn_rates_in_closed_loop.py  # closed-loop body rates of exported policies (T11)
 python scripts/measure_attitude_time_constant.py --tilts 2 5 10 15   # the 1.3 s attitude lag of b5 (CPU)
 ```
 
@@ -176,17 +188,20 @@ The files in `results/` were exported from the training and evaluation runs (`ep
 SpeedVersusFidelityV2/
 ├── assets/            # README images: hero.png, architecture.png (+ .json, .svg)
 ├── configs/plant/     # analytic_rigid_body.yaml, analytic_point_mass.yaml: model choices of the analytic plants
-├── docs/              # study notes: plan and results (T1-T10), analytic model description
+├── docs/              # study notes: plan and results (T1-T13), analytic model description
 ├── plots/             # result figures, method overview, lander picture
-├── policies/          # 85 final policies (policy.pt + manifest.yaml): 20 main trainings, T8, T9, T10
+├── patches/           # LunarSim v2 code changes of T11-T13 (60b1668 -> a2969ea)
+├── policies/          # 140 final policies (policy.pt + manifest.yaml): 20 main trainings, T8-T13
 ├── results/           # exported results: T5 success by seed, training curves, T7 checkpoints in PhysX,
-│   │                  #   T8 ablation, T2 throughput, T3 paired flights, T9/T10 revision controls in PhysX
+│   │                  #   T8 ablation, T2 throughput, T3 paired flights, T9-T13 revision controls in PhysX
 │   ├── checkpoint_wall_clock/   # wall-clock time of every training checkpoint (20 runs)
-│   └── per_start/     # one row per held-out start for each of the 135 final evaluations
+│   ├── turn_rates/    # closed-loop body rates and tilt-step response (T11)
+│   └── per_start/     # one row per held-out start for each of the 210 final evaluations
 ├── scripts/
-│   ├── noron/         # job queues run on the GPU machine (gate, seeds, T2/T3, T7, T8, T9, T10)
+│   ├── noron/         # job queues run on the GPU machine (gate, seeds, T2/T3, T7, T8, T9-T13)
 │   ├── plot_results.py, summarize_transfer_study.py, draw_method_figure.py, flowchart.py
-│   └── measure_attitude_time_constant.py   # closed-loop tilt response of the rigid-body lander
+│   ├── measure_attitude_time_constant.py   # closed-loop tilt response of the rigid-body lander
+│   └── measure_turn_rates_in_closed_loop.py # body rates of exported policies (runs inside LunarSim v2)
 ├── src/lunarsim/      # files written for this study, at their LunarSim v2 paths
 │   ├── slots/plant/analytic_rigid_body.py     # the analytic plant
 │   ├── slots/plant/analytic_point_mass.py     # point mass of the ablation (attitude at once or lagged)
