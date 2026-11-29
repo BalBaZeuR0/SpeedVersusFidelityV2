@@ -1,8 +1,6 @@
 #!/bin/bash
-# Analytic-to-PhysX transfer study, experiments for the fourth revision of the paper (simulated
-# Acta Astronautica review with a new panel, 2026-11-28; decision package, revision plan and the
-# reading rules written before these runs in
-# paper/acta_astronautica V2/paper/ars_review_round4/revizyon_hedefleri.md).
+# Analytic-to-PhysX transfer study, revision controls, round 4 (2026-11-28;
+# the reading rules were written before these runs).
 #
 #   Turn rates (roadmap R6): the body rate of every control step until first contact, for
 #   the step (5) policies in their own lagged point mass and in the analytic rigid body, and for the

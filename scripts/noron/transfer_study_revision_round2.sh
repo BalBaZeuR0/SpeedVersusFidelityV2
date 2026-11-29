@@ -1,9 +1,6 @@
 #!/bin/bash
-# Analytic-to-PhysX transfer study, experiments for the second revision of the paper (simulated
-# Acta Astronautica review, 2026-11-26; decision package and goals in
-# paper/acta_astronautica/paper/ars_review_round2/). The user asked to set goals from the review
-# and repeat until the reviewers are satisfied ("reviewerlar mutlu olana kadar tekrar eder misin").
-# The reading rules were written into revizyon_hedefleri.md (goal H3, H5) before these runs.
+# Analytic-to-PhysX transfer study, revision controls, round 2 (2026-11-26).
+# The reading rules (goals H3, H5) were written before these runs.
 #
 #   R8 In the zero-rate control (5z) the zero rate reaches the policy input, the body-rate reward
 #      term, the critic and the tilt-rate check at contact together, so it cannot tell which of

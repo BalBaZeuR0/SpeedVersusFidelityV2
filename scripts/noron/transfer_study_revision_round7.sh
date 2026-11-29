@@ -1,7 +1,6 @@
 #!/bin/bash
-# Analytic-to-PhysX transfer study, runs T12 asked for before submission (user decision
-# 2026-11-29, "Proceed"). Reading rules written before the runs:
-# paper/acta_astronautica V2/paper/ars_review_round6/reading_rules_t12.md
+# Analytic-to-PhysX transfer study, runs T12 before submission
+# (2026-11-29). Reading rules were written before the runs.
 #
 #   Actuator split of step (2):
 #     t12_b2e_ideal_engine   step (1) + actuators.ideal_engine_response=true (engine ideal, jets standard)

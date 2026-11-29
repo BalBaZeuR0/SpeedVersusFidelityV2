@@ -13,7 +13,7 @@ script prints the time at which the tilt reaches 63.2 % of the step (the time co
 first-order lag with the same rise), the 10-90 % rise time, the overshoot and the peak body rate.
 Beside the rigid body it prints the peak turn rate that the lagged point mass reports for the same
 step (``1 - exp(-dt / tau)`` of the step in the first substep, over the substep), so the two rates
-can be compared (fourth simulated review of the paper, 2026-11-28). ``--output`` also writes the
+can be compared (revision controls, 2026-11-28). ``--output`` also writes the
 results as JSON.
 
 Run (CPU, no Isaac Sim):

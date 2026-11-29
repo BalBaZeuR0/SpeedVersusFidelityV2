@@ -1,8 +1,5 @@
 #!/bin/bash
-# Analytic-to-PhysX transfer study, experiments for the first revision of the paper (simulated
-# Acta Astronautica review, 2026-11-25; decision package in
-# paper/acta_astronautica/paper/ars_review_round1/editorial_decision_package.md). The user asked
-# to carry out the revision ("revize edilmesi gereken yerleri tamamlar misin", 2026-11-25).
+# Analytic-to-PhysX transfer study, revision controls, round 1 (2026-11-25).
 #
 #   R20 observation channel. The point mass with the attitude at once (b4) reports a zero body
 #       rate, so in training the three rate inputs of the policy are constant and rsl_rl's

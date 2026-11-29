@@ -6,7 +6,7 @@
 # then flies each exported policy in both simulators on the 4,096 held-out starts of seed 1000
 # and prints the paired comparison of each cross-test.
 #
-# Runs on noron, only on DISK02 (user rule). From the repository root:
+# Runs on noron, only on DISK02. From the repository root:
 #   setsid nohup bash scripts/noron/transfer_study_gate.sh > runs/_jobs/transfer_study_gate.log 2>&1 < /dev/null &
 #
 # The jobs run one after the other, never side by side: two jobs on one GPU would slow each

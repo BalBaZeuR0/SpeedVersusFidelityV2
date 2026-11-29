@@ -1,6 +1,6 @@
 #!/bin/bash
-# Analytic-to-PhysX transfer study, runs T13 (external mock review of 2026-11-29). Reading rules
-# written before the runs: paper/acta_astronautica V2/paper/ars_review_round6/reading_rules_t13.md
+# Analytic-to-PhysX transfer study, runs T13 before submission
+# (2026-11-29). Reading rules were written before the runs.
 #
 #   Factorial split of C3 on the lagged point mass of step (5), training only:
 #     t13_b5_no_tilt_rate_reward_share   tilt-rate check kept, its share of the touchdown term set to 0

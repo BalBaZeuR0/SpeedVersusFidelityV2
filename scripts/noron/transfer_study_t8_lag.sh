@@ -1,6 +1,6 @@
 #!/bin/bash
 # Analytic-to-PhysX transfer study, test T8 second part: point mass with standard actuators, at once
-# and with an attitude lag (docs/knowledge/analytic-to-physx-transfer-study.md, user approval 2026-11-23).
+# and with an attitude lag (docs/knowledge/analytic-to-physx-transfer-study.md, approved 2026-11-23).
 #
 # b3_point_mass (first part) collapsed in PhysX; it had both ideal actuators and an attitude at
 # once. These two steps separate the two:

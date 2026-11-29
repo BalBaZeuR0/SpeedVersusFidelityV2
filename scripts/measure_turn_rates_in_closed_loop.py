@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Measure the turn rates that trained policies produce in the analytic plants (transfer study).
 
-Asked for by the fourth simulated review of the paper (2026-11-28): the lagged point mass of
+Revision control (2026-11-28): the lagged point mass of
 ablation step (5) reports the turn of its first-order lag as the body rate. That rate has no cap,
 so for large commanded turns it can exceed the rate that the rigid body reaches under the attitude
 controller (rate limit 5 deg/s). This script flies trained policies, deterministically (mean

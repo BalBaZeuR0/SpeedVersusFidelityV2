@@ -33,12 +33,12 @@ Both run S1 (flat ground, true-state navigation, Apollo LM, `engine_rcs_pulse`, 
 | T8 | Model ablation: spring legs → `metrics.end_at_first_contact=true` → no engine lag / jet limits → point mass | **Done** (b1-b3 2026-11-22, b4-b5 2026-11-23, below): transfer breaks with ideal actuators and with the point mass; lag plus body rate recovers 90.7 %. Body-rate controls, tau sweep and gate: revision round 1 (2026-11-25, below) |
 | T9 | All policies in P on the Apollo 17 terrain | Later (height maps must be downloaded on `noron`) |
 
-## Decisions (user, 2026-11-20)
+## Decisions (2026-11-20)
 
 - The main A has spring-strut legs, so both simulators judge landings with the same outcome
   codes (settling, tip-over). "End at first contact" is a step of T8, between the spring legs
   and the point mass (a point mass has no legs, so it needs that rule anyway).
-- Code is written on the user's Windows machine and pushed to `noron`; all GPU work and training
+- Code is written on a workstation and pushed to `noron`; all GPU work and training
   run on `noron`, only on `/media/noron/DISK02` (repository at
   `/media/noron/DISK02/Speed_Versus_Fidelity/lunarsimv2`, branch `analytic-simulator`).
 
@@ -48,7 +48,7 @@ The classical attitude loop (`agents/classical/attitude_controller.py`, also use
 with `attitude_commands`, by ZEM/ZEV, powered descent guidance and the build-up agents) aimed at
 heading 0. With `start.heading_deg=[0,360]` the lander turned back at up to 5 deg/s, and when that
 turn was still running at contact the body rate broke the 2 deg/s limit (9 of 64 wide-range
-ZEM/ZEV starts on the CPU; about 11 % of the wide-range T3 starts on `noron`). The user decided
+ZEM/ZEV starts on the CPU; about 11 % of the wide-range T3 starts on `noron`). It was decided
 (2026-11-20) that the controller keeps the heading the lander has:
 `quaternion_for_thrust_direction(direction, current_orientation)` turns the current attitude by
 the shortest rotation that brings body +z onto the wanted direction, so no turn about the thrust
@@ -157,7 +157,7 @@ PhysX with the standard success rule. Step 0 is T5.
 | b2_ideal | b1 + ideal actuators: no thrust lag, throttle slew limit, shutdown tail-off, jet minimum pulse or valve delay (throttle range, thrust and propellant use stay) | `+ actuators.ideal_response=true` |
 | b3_point_mass | point mass: thrust along the commanded direction at once (heading kept), no rotation dynamics, no legs, stops on the ground; ideal actuators; ends at contact | `plant=analytic_point_mass` + the two above |
 
-- Point-mass attitude: user decision 2026-11-21, option A (at once). A first-order lag of the
+- Point-mass attitude: decision 2026-11-21, option A (at once). A first-order lag of the
   thrust direction (option B) is kept as an extra step if b3 breaks the transfer.
 - The Command carries jet duties, not the direction, so the PPO action adapter keeps its last
   commanded thrust direction and the training wrapper hands it to an environment that asks for
@@ -252,10 +252,9 @@ Results (commit 06861be, all 10 trainings reached 600 iterations, training succe
 - Reading for RQ3, revised: the analytic model needs attitude dynamics that take time; a single
   measured time constant recovers most of the transfer. Actuator response matters next (b2).
 
-## Revision round 1 experiments (simulated Acta Astronautica review, 2026-11-25)
+## Revision round 1 experiments (2026-11-25)
 
-Run names start with `t9_`, but they are not test T9 (terrain); they answer the simulated review
-(decision package in `paper/acta_astronautica/paper/ars_review_round1/`). Queue:
+Run names start with `t9_`, but they are not test T9 (terrain); they are revision controls. Queue:
 `scripts/noron/transfer_study_revision_round1.sh` (commit f3c172d; follow-up evaluation added
 afterwards), summary: `runs/_analysis/t9_summary.py` → `runs/_analysis/export/t9_revision_in_physx.csv`.
 Same training (600 iterations, 4,096 envs) and PhysX evaluation (4,096 starts, seed 1000), seeds 0-4.
@@ -288,10 +287,10 @@ earlier reading "a single time constant recovers the transfer" is incomplete: th
 also gave the policy a rate. tau must be measured (half is fine, a quarter or 1.7 times is not).
 Q1 does not hinge on the 5 ms step.
 
-## Revision round 2 experiments (simulated Acta Astronautica review, 2026-11-26)
+## Revision round 2 experiments (2026-11-26)
 
-Run names start with `t10_`. Decision package and goals (with the reading rules written before
-the runs): `paper/acta_astronautica/paper/ars_review_round2/`. Queue:
+Run names start with `t10_`. The reading rules were written before
+the runs. Queue:
 `scripts/noron/transfer_study_revision_round2.sh`. Same training and PhysX evaluation, seeds 0-4.
 
 Wiring found in the code (review item R8): with `body_rate_report=zero` the zero rate goes into
@@ -330,12 +329,11 @@ Results (queue finished 2026-11-26 19:26, commit 79c5447; summary script
 - Paper text: the claim "the policy must observe the turning" was replaced by "the turn rate must
   enter the training signal".
 
-## Revision round 4 experiments (simulated Acta Astronautica review with a new panel, 2026-11-28)
+## Revision round 4 experiments (2026-11-28)
 
-Run names start with `t11_`. Decision package, revision plan and the reading rules written before
-the runs: `paper/acta_astronautica V2/paper/ars_review_round4/` (`revizyon_hedefleri.md`). Queue:
+Run names start with `t11_`. The reading rules were written before
+the runs. Queue:
 `scripts/noron/transfer_study_revision_round4.sh`. Same training and PhysX evaluation, seeds 0-4.
-The user asked for the single-channel controls and the rate-limited lag (2026-11-28).
 
 New options (defaults keep the old behaviour):
 - `plant.attitude_rate_limit_deg_per_s` (point mass with a lag): the lagged turn of each substep is
@@ -408,15 +406,15 @@ The uncapped lag reports in-flight rates up to 23 deg/s, which the rigid body ne
 maximum is about 7 deg/s, the 5 deg/s limit plus overshoot). Near contact the lag's rates are small
 (p99 2.3 deg/s), so the tilt-rate check that the policies learn against is judged on realistic values.
 
-## Scope (proposal 2026-11-21, after the user's RL framing)
+## Scope (2026-11-21)
 
 The paper answers "Can a landing policy trained in a fast analytic simulator land as well in full
 rigid-body physics, and how much wall-clock time does this save?" Core: T5 and T7; T8 as the
 third question (which simplification breaks the transfer); T6 only if T8 shows a gap; T1-T3 as
-short validation. Future work (user, 2026-11-23): T4 (parameter sweep) and T9 (terrain), which
+short validation. Future work (2026-11-23): T4 (parameter sweep) and T9 (terrain), which
 compare simulators rather than answer the RL question.
 
-## Target journal (user, 2026-11-23)
+## Target journal (2026-11-23)
 
 Acta Astronautica (Elsevier; subscription route, no author fee); fallback Advances in Space
 Research. Write to the Elsevier template.
@@ -437,9 +435,8 @@ command sets `PYTHONPATH=<this clone>/src` so this clone's code is imported (che
 
 ## Revision before submission: actuator split and latched cut-off (T12, 2026-11-29)
 
-The user asked to answer two expected reviewer questions before submission ("Proceed",
-2026-11-29). Reading rules were written before the runs:
-`paper/acta_astronautica V2/paper/ars_review_round6/reading_rules_t12.md`.
+Two further controls were run before submission (2026-11-29). Reading rules were written
+before the runs.
 
 - New actuator options (`engine_rcs_pulse`):
   - `ideal_engine_response` and `ideal_jet_response` default to `ideal_response`, so every
@@ -473,9 +470,8 @@ Results (queue finished 2026-11-29 07:26; `runs/_analysis/t12_summary.py`, outpu
 
 ## Revision before submission: factorial split of C3 and a second start set (T13, 2026-11-29)
 
-Asked for by the external mock review of 2026-11-29 (Reviewer 3, major comments 2 and 5). Reading
-rules were written before the runs:
-`paper/acta_astronautica V2/paper/ars_review_round6/reading_rules_t13.md`.
+Two further controls were run before submission (2026-11-29). Reading rules were written
+before the runs.
 
 - Queue: `scripts/noron/transfer_study_revision_round8.sh` (commit 8021660).
   - C3c `t13_b5_no_tilt_rate_reward_share`: the tilt-rate check is kept and its share of the

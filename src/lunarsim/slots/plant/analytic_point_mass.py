@@ -8,19 +8,18 @@ observation, reward, metrics) is unchanged.
 
 Model (every physics substep, batched, semi-implicit Euler like the rigid-body plant):
 
-- **Attitude at once** (``attitude_time_constant_s: 0``, the default; user decision 2026-11-21,
+- **Attitude at once** (``attitude_time_constant_s: 0``, the default; decision 2026-11-21,
   option A). The body takes the attitude that points its thrust axis along the policy's
   commanded thrust direction, at the heading it has, in the same substep
   (``quaternion_for_thrust_direction``). There is no rotation dynamics: the body rate is zero.
-- **Attitude with a first-order lag** (``attitude_time_constant_s`` > 0, option B, user approval
+- **Attitude with a first-order lag** (``attitude_time_constant_s`` > 0, option B, approved
   2026-11-23). Every substep the thrust axis turns towards the commanded direction by the
   fraction ``1 - exp(-dt / tau)`` of the angle between them, about the shortest axis (no heading
   change). The body rate is that turn divided by the substep, so the policy sees a rate and the
   touchdown metric a tilt rate. The value used in T8 (1.3 s) is measured on the rigid-body lander
   with the classical attitude controller: ``scripts/measure_attitude_time_constant.py``.
-- **Rate-limited lag** (``attitude_rate_limit_deg_per_s`` > 0 together with a lag; control asked
-  for by the fourth simulated review of the paper, 2026-11-28). The lagged turn of each substep
-  is capped at ``attitude_rate_limit_deg_per_s * dt``, so the thrust axis never turns faster than
+- **Rate-limited lag** (``attitude_rate_limit_deg_per_s`` > 0 together with a lag; revision
+  control, 2026-11-28). The lagged turn of each substep is capped at ``attitude_rate_limit_deg_per_s * dt``, so the thrust axis never turns faster than
   that rate, as the rigid body flown by the attitude controller (rate limit 5 deg/s). The default
   0 means no cap (the T8 lag).
 
@@ -39,8 +38,8 @@ direction.
 Only training (``scripts/train_ppo.py`` with ``ppo_mlp`` in ``attitude_commands`` mode) hands the
 direction over; any other use stops with an error instead of flying a wrong attitude.
 
-**Reported body rate** (``body_rate_report``; observation-channel control asked for by the
-simulated review of the paper, item R20, 2026-11-25). The body rate is what the policy observes
+**Reported body rate** (``body_rate_report``; observation-channel control,
+revision item R20, 2026-11-25). The body rate is what the policy observes
 and what the touchdown metric judges as the tilt rate, so it can change the transfer by itself:
 
 - ``physical`` (default, the T8 runs): zero at once, the turn over the substep with a lag.
