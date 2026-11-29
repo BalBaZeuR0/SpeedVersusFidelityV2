@@ -7,7 +7,8 @@ included here** apart from the patch described below. The study branch `analytic
 results T1-T10 of this repository and of the paper were produced with its commit `60b1668`. The
 revision controls T11-T13 were produced with the later study commit `a2969ea`, which is not on
 GitHub: `patches/lunarsimv2_60b1668_to_a2969ea.patch` holds its changes to `src/`, `configs/`,
-`scripts/` and `tests/` (applied on top of `60b1668` it gives that code exactly). The patch touches
+`scripts/` and `tests/` (applied on top of `60b1668` it gives that code; only some comments were
+shortened). The patch touches
 LunarSim v2 files (BSD 3-Clause, copyright Muhammed Emin Onay); it adds the actuator options of T12
 (ideal engine or jets alone, latched engine cut-off), the rate-limit and judgement options of T11
 and T13, and their unit tests.

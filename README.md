@@ -127,7 +127,7 @@ T8: trained in simpler analytic models, flown in PhysX (5 seeds); standard rule 
 
 ### Rerun the study (needs LunarSim v2 and Isaac Lab)
 
-The study branch `analytic-simulator` of LunarSim v2 (commit `60b1668`) contains `src/`, `configs/` and `scripts/noron/` of this repository as used for T1-T10. The revision controls T11-T13 were run with the study's later commit `a2969ea`, which is not on GitHub; its code changes are in `patches/`. Apply them on top of `60b1668` to get that code exactly:
+The study branch `analytic-simulator` of LunarSim v2 (commit `60b1668`) contains `src/`, `configs/` and `scripts/noron/` of this repository as used for T1-T10. The revision controls T11-T13 were run with the study's later commit `a2969ea`, which is not on GitHub; its code changes are in `patches/`. Apply them on top of `60b1668` to get that code (only some comments differ):
 
 ```bash
 git clone -b analytic-simulator https://github.com/MEO41/lunarsimv2.git && cd lunarsimv2
